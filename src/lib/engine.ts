@@ -100,9 +100,9 @@ export function exec(
   });
 }
 
-async function exists(file: string): Promise<boolean> {
+async function exists(file: string, mode = fs.constants.R_OK): Promise<boolean> {
   try {
-    await fsp.access(file, fs.constants.R_OK);
+    await fsp.access(file, mode);
     return true;
   } catch {
     return false;
@@ -160,12 +160,19 @@ async function fetchTo(url: string, dest: string): Promise<void> {
 async function findFfmpeg(): Promise<{ path: string; flag: boolean; version: string } | null> {
   // Use the package's resolved path so Next can trace the binary into serverless
   // functions instead of leaving a runtime-only path that does not exist there.
-  const vendored = ffmpegStatic ?? path.join(process.cwd(), "node_modules", "ffmpeg-static", "ffmpeg");
+  const vendored =
+    typeof ffmpegStatic === "string"
+      ? ffmpegStatic
+      : path.join(process.cwd(), "node_modules", "ffmpeg-static", "ffmpeg");
   const candidates: Array<{ path: string; flag: boolean }> = [];
   if (process.env.FFMPEG_PATH) candidates.push({ path: process.env.FFMPEG_PATH, flag: true });
-  candidates.push({ path: vendored, flag: true }, { path: "ffmpeg", flag: false });
+  candidates.push(
+    { path: vendored, flag: true },
+    { path: path.join(process.cwd(), "node_modules", "ffmpeg-static", "ffmpeg"), flag: true },
+    { path: "ffmpeg", flag: false },
+  );
   for (const candidate of candidates) {
-    if (candidate.flag && !(await exists(candidate.path))) continue;
+    if (candidate.flag && !(await exists(candidate.path, fs.constants.X_OK))) continue;
     const result = await exec(candidate.path, ["-version"], 15_000);
     const match = /ffmpeg version (\S+)/.exec(result.stdout);
     if (result.code === 0 && match) {
@@ -185,10 +192,10 @@ async function resolveEngine(): Promise<Engine> {
   await fsp.mkdir(config.jobsDir, { recursive: true });
 
   let ff = await findFfmpeg();
-  if (!ff) {
-    // Dependencies installed without lifecycle scripts leave the vendored ffmpeg
-    // undownloaded; run its installer once and look again.
-    const installer = path.join(process.cwd(), ["node", "modules"].join("_"), "ffmpeg-static", "install.js");
+  if (!ff && !process.env.VERCEL) {
+    // Local dependencies installed without lifecycle scripts can be repaired
+    // without making a serverless cold start wait on a network download.
+    const installer = path.join(process.cwd(), "node_modules", "ffmpeg-static", "install.js");
     if (await exists(installer)) {
       await exec(process.execPath, [installer], 240_000);
       ff = await findFfmpeg();

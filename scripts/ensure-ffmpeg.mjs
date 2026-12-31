@@ -4,21 +4,34 @@ import path from "node:path";
 
 const packageDir = path.join(process.cwd(), "node_modules", "ffmpeg-static");
 const binary = path.join(packageDir, "ffmpeg");
+const installer = path.join(packageDir, "install.js");
 
-if (fs.existsSync(binary)) process.exit(0);
+function usableBinary() {
+  try {
+    const stat = fs.statSync(binary);
+    // A failed installer can leave an empty file, and build caches preserve it.
+    if (!stat.isFile() || stat.size < 1_000_000 || (stat.mode & 0o111) === 0) return false;
+    const result = spawnSync(binary, ["-version"], { encoding: "utf8", timeout: 15_000 });
+    return result.status === 0 && /ffmpeg version/.test(result.stdout);
+  } catch {
+    return false;
+  }
+}
 
-// Local development may intentionally use a system ffmpeg or FFMPEG_PATH.
-// Vercel must have the binary in the function trace, so rebuild it there.
+if (usableBinary()) process.exit(0);
+
+// Local development can use a system ffmpeg or FFMPEG_PATH instead. A Vercel
+// deployment must not ship a missing or broken binary in its function trace.
 if (!process.env.VERCEL) {
-  console.warn("ffmpeg-static binary is missing; set FFMPEG_PATH or run npm rebuild ffmpeg-static.");
+  console.warn("ffmpeg-static binary is missing or unusable; set FFMPEG_PATH or run npm rebuild ffmpeg-static.");
   process.exit(0);
 }
 
-console.log("ffmpeg-static binary is missing; rebuilding it for the Vercel function trace");
-const installer = path.join(packageDir, "install.js");
+console.log("ffmpeg-static binary is missing or unusable; rebuilding it for the Vercel function trace");
+fs.rmSync(binary, { force: true });
 const result = spawnSync(process.execPath, [installer], { stdio: "inherit", env: process.env });
 if (result.error) throw result.error;
-if (result.status !== 0 || !fs.existsSync(binary)) {
-  console.error("ffmpeg-static could not be provisioned; the download functions need this binary.");
+if (result.status !== 0 || !usableBinary()) {
+  console.error("ffmpeg-static could not be provisioned; the download functions need a working binary.");
   process.exit(1);
 }

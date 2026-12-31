@@ -27,6 +27,15 @@ function scrub(value: string): string {
   return result;
 }
 
+function fileInfo(file: string): Record<string, unknown> {
+  try {
+    const stat = fs.statSync(file);
+    return { exists: true, size: stat.size, mode: (stat.mode & 0o777).toString(8) };
+  } catch {
+    return { exists: false };
+  }
+}
+
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const requested = url.searchParams.get("variant") ?? "embedded";
@@ -36,6 +45,8 @@ export async function GET(req: Request) {
   }
   const variant = VARIANTS[requested as keyof typeof VARIANTS] ?? VARIANTS.embedded;
   const engine = await getEngine();
+  const ffmpegPath = path.join(process.cwd(), "node_modules", "ffmpeg-static", "ffmpeg");
+  const ffmpegCheck = await exec(ffmpegPath, ["-version"], 15_000);
   const result = await exec(
     engine.cmd,
     [
@@ -69,9 +80,15 @@ export async function GET(req: Request) {
     variant: requested,
     files: {
       cwd: process.cwd(),
-      binary: path.join(process.cwd(), "node_modules", "ffmpeg-static", "ffmpeg"),
-      binaryExists: fs.existsSync(path.join(process.cwd(), "node_modules", "ffmpeg-static", "ffmpeg")),
+      binary: ffmpegPath,
+      binaryInfo: fileInfo(ffmpegPath),
       installerExists: fs.existsSync(path.join(process.cwd(), "node_modules", "ffmpeg-static", "install.js")),
+      ffmpegCheck: {
+        code: ffmpegCheck.code,
+        timedOut: ffmpegCheck.timedOut,
+        stdout: ffmpegCheck.stdout.slice(0, 300),
+        stderr: scrub(ffmpegCheck.stderr).slice(0, 1000),
+      },
     },
     result: {
       code: result.code,

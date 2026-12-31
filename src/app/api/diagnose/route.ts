@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { config } from "@/lib/config";
 import { baseArgs, exec, getEngine } from "@/lib/engine";
 import { canonicalUrl } from "@/lib/youtube-url";
@@ -26,7 +28,12 @@ function scrub(value: string): string {
 }
 
 export async function GET(req: Request) {
-  const requested = new URL(req.url).searchParams.get("variant") ?? "embedded";
+  const url = new URL(req.url);
+  const requested = url.searchParams.get("variant") ?? "embedded";
+  const requestedId = url.searchParams.get("id") ?? VIDEO_ID;
+  if (!/^[A-Za-z0-9_-]{11}$/.test(requestedId)) {
+    return Response.json({ error: "invalid video id" }, { status: 400 });
+  }
   const variant = VARIANTS[requested as keyof typeof VARIANTS] ?? VARIANTS.embedded;
   const engine = await getEngine();
   const result = await exec(
@@ -36,7 +43,7 @@ export async function GET(req: Request) {
       ...baseArgs(engine, variant.clientArgs),
       ...variant.network,
       "--dump-single-json",
-      canonicalUrl(VIDEO_ID),
+      canonicalUrl(requestedId),
     ],
     45_000,
     64_000_000,
@@ -60,6 +67,12 @@ export async function GET(req: Request) {
       ffmpegVersion: engine.ffmpegVersion,
     },
     variant: requested,
+    files: {
+      cwd: process.cwd(),
+      binary: path.join(process.cwd(), "node_modules", "ffmpeg-static", "ffmpeg"),
+      binaryExists: fs.existsSync(path.join(process.cwd(), "node_modules", "ffmpeg-static", "ffmpeg")),
+      installerExists: fs.existsSync(path.join(process.cwd(), "node_modules", "ffmpeg-static", "install.js")),
+    },
     result: {
       code: result.code,
       timedOut: result.timedOut,

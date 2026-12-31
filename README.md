@@ -110,8 +110,8 @@ bot"), while a few other clients still hand over H.264 up to 1080p.
 `src/lib/analyze.ts` handles this in the open:
 
 1. Ask the default way.
-2. If that is refused or comes back thin, ask through every client that might still answer
-   and keep the **best** ladder, not the first.
+2. If that is refused or comes back thin, try a standalone `web_embedded` request, then
+   the other clients that might still answer; keep the **best** ladder, not the first.
 3. Mark the result `limited`, show a notice with a "Check again" button, and trust it for
    two minutes only — so the full ladder returns on its own once the limit lifts.
 

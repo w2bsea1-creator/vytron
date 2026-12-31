@@ -5,6 +5,7 @@
 // in the background when it gets stale, because YouTube changes break old builds.
 
 import { spawn, type ChildProcess } from "node:child_process";
+import ffmpegStatic from "ffmpeg-static";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -157,8 +158,9 @@ async function fetchTo(url: string, dest: string): Promise<void> {
 }
 
 async function findFfmpeg(): Promise<{ path: string; flag: boolean; version: string } | null> {
-  // Assembled at runtime so the bundler does not try to trace a binary.
-  const vendored = path.join(process.cwd(), ["node", "modules"].join("_"), "ffmpeg-static", "ffmpeg");
+  // Use the package's resolved path so Next can trace the binary into serverless
+  // functions instead of leaving a runtime-only path that does not exist there.
+  const vendored = ffmpegStatic ?? path.join(process.cwd(), "node_modules", "ffmpeg-static", "ffmpeg");
   const candidates: Array<{ path: string; flag: boolean }> = [];
   if (process.env.FFMPEG_PATH) candidates.push({ path: process.env.FFMPEG_PATH, flag: true });
   candidates.push({ path: vendored, flag: true }, { path: "ffmpeg", flag: false });

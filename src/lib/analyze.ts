@@ -13,7 +13,7 @@ import type { Analysis, AudioOption, Codec, Container, QualityRow, VideoOption }
 import { canonicalUrl } from "./youtube-url";
 
 /** Bumped whenever the stored shape or the way ladders are judged changes: older entries are ignored. */
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 
 export type StoredAnalysis = Analysis & { clientArgs: string | null; v: number };
 
@@ -26,6 +26,7 @@ const TIERS = [144, 240, 360, 480, 720, 1080, 1440, 2160, 4320];
 // while a few other clients still hand over streams up to 1080p. So: ask the default
 // way first; when that is refused or comes back thin, ask through every client that
 // might still answer, and keep the best ladder rather than the first one.
+const EMBEDDED_CLIENT = "youtube:player_client=web_embedded";
 const BROAD_CLIENTS = "youtube:player_client=default,ios_producer,web_embedded,tv,mweb";
 const NARROW_CLIENTS = "youtube:player_client=ios_producer,web_embedded";
 const RETRY_CODES = new Set(["bot_check", "forbidden", "no_formats", "engine", "rate_limited", "network"]);
@@ -365,7 +366,10 @@ async function attempt(engine: Engine, id: string, clientArgs: string | null): P
   try {
     const analysis = normalize(raw as Record<string, unknown>, id, clientArgs);
     // No separate sound streams, or streams the engine had to skip: a partial answer.
-    return { analysis, thin: analysis.audio.length === 0 || THIN_SIGNS.test(result.stderr) };
+    return {
+      analysis,
+      thin: analysis.rows.length === 0 || analysis.audio.length === 0 || THIN_SIGNS.test(result.stderr),
+    };
   } catch (err) {
     if (isEngineError(err)) return { error: err };
     throw err;
@@ -378,7 +382,9 @@ async function fetchManifest(id: string): Promise<StoredAnalysis> {
   const engine = await getEngine();
   const startedAt = Date.now();
   const plan: Array<string | null> =
-    startedAt < weather.limitedUntil ? [BROAD_CLIENTS, NARROW_CLIENTS] : [null, BROAD_CLIENTS, NARROW_CLIENTS];
+    startedAt < weather.limitedUntil
+      ? [EMBEDDED_CLIENT, BROAD_CLIENTS, NARROW_CLIENTS]
+      : [null, EMBEDDED_CLIENT, BROAD_CLIENTS, NARROW_CLIENTS];
 
   let best: StoredAnalysis | null = null;
   let lastError: EngineError | null = null;
@@ -405,6 +411,12 @@ async function fetchManifest(id: string): Promise<StoredAnalysis> {
     if (clientArgs === null && outcome.thin) {
       // The default route answered, but thinly: see whether the others do better.
       weather.limitedUntil = Date.now() + LIMITED_FOR_MS;
+      fellBack = true;
+      continue;
+    }
+    if (clientArgs !== null && outcome.thin) {
+      // A fallback can still be partial. Keep it as a safe result, but try the
+      // remaining clients before giving up on a better ladder.
       fellBack = true;
       continue;
     }

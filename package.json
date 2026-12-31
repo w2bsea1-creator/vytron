@@ -19,6 +19,9 @@
     "react": "19.2.6",
     "react-dom": "19.2.6"
   },
+  "allowScripts": {
+    "ffmpeg-static": true
+  },
   "devDependencies": {
     "@tailwindcss/postcss": "4.1.17",
     "@types/node": "22.19.15",

@@ -7,7 +7,7 @@ import { canonicalUrl } from "@/lib/youtube-url";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 180;
+export const maxDuration = 300;
 
 // Temporary local diagnostic for the reported Shorts URL. Remove after verification.
 const VIDEO_ID = "1mJL4xrkGvI";

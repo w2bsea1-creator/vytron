@@ -4,6 +4,7 @@ import { sql } from "drizzle-orm";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
 function debugError(err: unknown): Record<string, unknown> {
   if (!err || typeof err !== "object") return { error: String(err) };

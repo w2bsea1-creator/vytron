@@ -5,7 +5,9 @@ import { explainBadLink, parseYouTubeId } from "@/lib/youtube-url";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 180;
+// Keep API routes in one compatible Vercel function group so the queue and
+// its temporary files are shared by job creation and download requests.
+export const maxDuration = 300;
 
 /** Read a link: returns the video's details and every quality on offer. */
 export async function POST(req: Request) {

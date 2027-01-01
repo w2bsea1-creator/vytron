@@ -138,5 +138,15 @@ export async function createSignedUrl(key: string, expiresIn = 3600): Promise<st
   }
   const signed = data.signedURL ?? data.signedUrl;
   if (!res.ok || !signed) throw new Error(`Storage signing returned HTTP ${res.status}`);
-  return new URL(signed, `${auth.url}/`).toString();
+  const base = new URL(auth.url);
+  if (/^https?:\/\//i.test(signed)) {
+    const absolute = new URL(signed);
+    if (absolute.origin !== base.origin) throw new Error("Storage returned a cross-origin signed URL");
+    return absolute.toString();
+  }
+  // The REST endpoint returns /object/sign/... relative to the Storage API,
+  // not to the project host. Add /storage/v1 exactly once before redirecting.
+  const path = signed.startsWith("/") ? signed : `/${signed}`;
+  const prefixed = path.startsWith("/storage/v1/") ? path : `/storage/v1${path}`;
+  return new URL(prefixed, base).toString();
 }

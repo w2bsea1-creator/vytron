@@ -24,7 +24,7 @@
  */
 import { spawn } from 'node:child_process';
 import { createReadStream, writeFileSync } from 'node:fs';
-import { mkdir, readdir, stat } from 'node:fs/promises';
+import { mkdir, readdir, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 
@@ -592,7 +592,7 @@ async function runMedia(job, settings, kind) {
       });
     result = await pythonRun(args);
     if (result.code !== 0 && isBotCheck()) {
-      result = await retryPlayerClients(pythonRun, args);
+      result = await retryPlayerClients(pythonRun, args, outDir);
     }
     if (result.code !== 0) return result;
     const file = finalFile ? await describe(finalFile) : await largestFile(outDir);
@@ -602,7 +602,7 @@ async function runMedia(job, settings, kind) {
   // YouTube answers datacenter IPs with "Sign in to confirm you're not a bot".
   // Try the alternate player clients before giving up.
   if (result.code !== 0 && isBotCheck()) {
-    result = await retryPlayerClients(runWith, args);
+    result = await retryPlayerClients(runWith, args, outDir);
   }
 
   if (result.code !== 0) return result;
@@ -618,17 +618,37 @@ function isBotCheck() {
   return /Sign in to confirm|not a bot|cookies for the authentication|HTTP Error 429/i.test(rawTail.join('\n'));
 }
 
-async function retryPlayerClients(run, baseArgs) {
+/** Insert flags before the trailing `-- <url>` pair. */
+function withFlags(args, flags) {
+  const separator = args.lastIndexOf('--');
+  if (separator === -1) return [...args, ...flags];
+  return [...args.slice(0, separator), ...flags, ...args.slice(separator)];
+}
+
+async function retryPlayerClients(run, baseArgs, outDir) {
   let result = { code: 1 };
   for (const client of BOT_CLIENTS) {
     log(`retrying with youtube player_client=${client}`);
-    await patch({ stage: `retrying (${client})`, log_tail: logLines }).catch(() => {});
+    await patch({ stage: `retrying (${client} client)`, log_tail: logLines }).catch(() => {});
     rawTail = [];
-    result = await run([...baseArgs, '--extractor-args', `youtube:player_client=${client}`]);
+    if (outDir) await clearDir(outDir);
+    result = await run(withFlags(baseArgs, ['--extractor-args', `youtube:player_client=${client}`]));
     if (result.code === 0) return result;
     if (!isBotCheck()) return result;
   }
   return result;
+}
+
+async function clearDir(dir) {
+  try {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const target = path.join(dir, entry.name);
+      if (entry.isDirectory()) await clearDir(target);
+      else await unlink(target).catch(() => {});
+    }
+  } catch {
+    /* nothing to clear */
+  }
 }
 
 async function runAria(job, settings, kind) {

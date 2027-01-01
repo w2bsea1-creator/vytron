@@ -90,3 +90,8 @@ alter table public.vytron_settings enable row level security;
 insert into storage.buckets (id, name, public, file_size_limit)
 values ('vytron', 'vytron', false, 1073741824)
 on conflict (id) do nothing;
+
+-- Optional: cookiejar used by the runner for sites that demand a login
+-- (YouTube answers datacenter IPs with "Sign in to confirm you're not a bot").
+alter table public.vytron_settings add column if not exists cookies text;
+alter table public.vytron_settings add column if not exists cookies_updated_at timestamptz;

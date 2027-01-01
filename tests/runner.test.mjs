@@ -48,6 +48,9 @@ await Promise.all([
   new Promise((resolve) => files.listen(FILE_PORT, '127.0.0.1', resolve)),
 ]);
 
+// A saved cookie jar must be attached to media jobs.
+state.vytron_settings[0].cookies = '# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1799999999\tSID\tsecret\n';
+
 const jobId = crypto.randomUUID();
 state.vytron_jobs.push({
   id: jobId,
@@ -97,6 +100,7 @@ const checks = [
   ['uploaded size matches', job.file?.size === payload.length],
   ['storage object written', uploaded.length > 0],
   ['run url recorded', String(job.runner || '').includes('actions/runs/9876')],
+  ['saved cookies were used', /using cookies \(\d+ bytes\)/.test(out)],
 ];
 
 let failed = 0;

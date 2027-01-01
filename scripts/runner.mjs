@@ -307,13 +307,15 @@ function ytdlpArgs(job, outDir, settings) {
     args.push('--concurrent-fragments', '4');
   }
 
-  // Netflix-style cookies for sites that demand a login ("Sign in to confirm…").
-  if (typeof opts.cookies === 'string' && opts.cookies.trim()) {
+  // Cookies for sites that demand a login ("Sign in to confirm you're not a bot").
+  // Job-level cookies win; otherwise the shared jar saved in Settings is used.
+  const jar = (typeof opts.cookies === 'string' && opts.cookies.trim()) || settings.cookies || '';
+  if (jar.trim()) {
     const cookieFile = path.join(WORK, 'cookies.txt');
     try {
-      writeFileSync(cookieFile, opts.cookies, { mode: 0o600 });
+      writeFileSync(cookieFile, jar, { mode: 0o600 });
       args.push('--cookies', cookieFile);
-      log(`using cookies upload (${opts.cookies.length} bytes)`);
+      log(`using cookies (${jar.length} bytes)`);
     } catch (error) {
       log(`could not write cookies: ${error.message}`);
     }
@@ -515,6 +517,7 @@ async function loadSettings() {
       concurrency: Number(row.concurrency) || 2,
       connections: Number(row.connections) || 16,
       rateLimit: Number(row.rate_limit) || 0,
+      cookies: typeof row.cookies === 'string' ? row.cookies : '',
     };
   } catch {
     return { concurrency: 2, connections: 16, rateLimit: 0 };

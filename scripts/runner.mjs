@@ -23,7 +23,7 @@
  *   VYTRON_WORKDIR  default "$RUNNER_TEMP/vytron"
  */
 import { spawn } from 'node:child_process';
-import { createReadStream } from 'node:fs';
+import { createReadStream, writeFileSync } from 'node:fs';
 import { mkdir, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -307,6 +307,24 @@ function ytdlpArgs(job, outDir, settings) {
     args.push('--concurrent-fragments', '4');
   }
 
+  // Netflix-style cookies for sites that demand a login ("Sign in to confirm…").
+  if (typeof opts.cookies === 'string' && opts.cookies.trim()) {
+    const cookieFile = path.join(WORK, 'cookies.txt');
+    try {
+      writeFileSync(cookieFile, opts.cookies, { mode: 0o600 });
+      args.push('--cookies', cookieFile);
+      log(`using cookies upload (${opts.cookies.length} bytes)`);
+    } catch (error) {
+      log(`could not write cookies: ${error.message}`);
+    }
+  }
+
+  // Escape hatch: extra yt-dlp flags stored on the job (e.g. player_client, po_token).
+  if (Array.isArray(opts.extraArgs)) {
+    const extra = opts.extraArgs.filter((value) => typeof value === 'string' && value.length < 500);
+    if (extra.length) args.push(...extra);
+  }
+
   args.push('--', job.url);
   return args;
 }
@@ -517,10 +535,13 @@ async function runMedia(job, settings, kind) {
   const args = ytdlpArgs(job, outDir, settings);
   log(`yt-dlp ${args.slice(0, 12).join(' ')}…`);
 
-  const run = (bin, binArgs) =>
-    runProcess(bin, binArgs, {
+  const runWith = (argsToRun) =>
+    runProcess('yt-dlp', argsToRun, {
       cwd: outDir,
-      onLine: (line) => {
+      onLine: (line) => handleLine(line),
+    });
+
+  function handleLine(line) {
       if (line.startsWith('VYTMETA|')) {
         const [, title, duration, uploader, extractor, thumbnail] = line.split('|');
         patch({
@@ -557,21 +578,57 @@ async function runMedia(job, settings, kind) {
       if (/^\[(download|Merger|ExtractAudio|Metadata|EmbedThumbnail)/.test(line) || /error/i.test(line)) {
         log(line);
       }
-      },
-    });
+  }
 
-  let result = await run('yt-dlp', args);
+  let result = await runWith(args);
 
   // `pip install --user` puts the entry point outside PATH on some images.
   if (result.error && /ENOENT/.test(result.error)) {
     log('yt-dlp not on PATH — falling back to `python3 -m yt_dlp`');
-    result = await run('python3', ['-m', 'yt_dlp', ...args]);
+    const pythonRun = (argsToRun) =>
+      runProcess('python3', ['-m', 'yt_dlp', ...argsToRun], {
+        cwd: outDir,
+        onLine: (line) => handleLine(line),
+      });
+    result = await pythonRun(args);
+    if (result.code !== 0 && isBotCheck()) {
+      result = await retryPlayerClients(pythonRun, args);
+    }
+    if (result.code !== 0) return result;
+    const file = finalFile ? await describe(finalFile) : await largestFile(outDir);
+    return { ...result, file };
+  }
+
+  // YouTube answers datacenter IPs with "Sign in to confirm you're not a bot".
+  // Try the alternate player clients before giving up.
+  if (result.code !== 0 && isBotCheck()) {
+    result = await retryPlayerClients(runWith, args);
   }
 
   if (result.code !== 0) return result;
 
   const file = finalFile ? await describe(finalFile) : await largestFile(outDir);
   return { ...result, file };
+}
+
+/** Alternate YouTube player clients, tried when Google wants a bot check. */
+const BOT_CLIENTS = ['android', 'ios', 'tv', 'web_safari', 'mweb'];
+
+function isBotCheck() {
+  return /Sign in to confirm|not a bot|cookies for the authentication|HTTP Error 429/i.test(rawTail.join('\n'));
+}
+
+async function retryPlayerClients(run, baseArgs) {
+  let result = { code: 1 };
+  for (const client of BOT_CLIENTS) {
+    log(`retrying with youtube player_client=${client}`);
+    await patch({ stage: `retrying (${client})`, log_tail: logLines }).catch(() => {});
+    rawTail = [];
+    result = await run([...baseArgs, '--extractor-args', `youtube:player_client=${client}`]);
+    if (result.code === 0) return result;
+    if (!isBotCheck()) return result;
+  }
+  return result;
 }
 
 async function runAria(job, settings, kind) {

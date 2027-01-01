@@ -44,6 +44,14 @@ export async function GET(req: Request, ctx: Ctx) {
         const value = upstream.headers.get(name);
         if (value) headers.set(name, value);
       }
+      // Supabase may use chunked responses. Keep the byte count explicit for
+      // browsers and download managers instead of relying on that header.
+      if (upstream.status === 200) {
+        headers.set("Content-Length", String(file.size));
+      } else if (upstream.status === 206) {
+        const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(upstream.headers.get("content-range") ?? "");
+        if (match) headers.set("Content-Length", String(Number(match[2]) - Number(match[1]) + 1));
+      }
       if (upstream.status === 416) {
         return new Response(upstream.body, { status: 416, headers });
       }

@@ -702,9 +702,10 @@ class JobManager {
         try {
           await uploadFile(job.fileKey, output.file);
         } catch (err) {
+          console.error("[sluice] storage upload failed", job.id, err);
           throw new EngineError(
             "storage",
-            `The file was downloaded but could not be saved for download. ${err instanceof Error ? err.message : String(err)}`,
+            "The file was downloaded but could not be saved for download. Try again.",
             { status: 503, retryable: true },
           );
         }

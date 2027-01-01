@@ -80,6 +80,7 @@ export async function uploadFile(key: string, file: string): Promise<void> {
   let lastError = "Storage upload failed";
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    let retryable = true;
     try {
       // A new stream is required for every retry; a consumed request body cannot
       // be rewound. Vercel's Node fetch needs duplex for a streaming request.
@@ -93,14 +94,16 @@ export async function uploadFile(key: string, file: string): Promise<void> {
       } as RequestInit & { duplex: "half" };
       const res = await fetch(url, init);
       const error = res.ok ? "" : await errorText(res);
-      if (res.ok) return;
+      if (res.ok) {
+        await res.body?.cancel();
+        return;
+      }
       lastError = `Storage upload returned HTTP ${res.status}${error ? `: ${error}` : ""}`;
-      if (res.status < 500 && res.status !== 429) throw new Error(lastError);
+      retryable = res.status === 429 || res.status >= 500;
+      if (!retryable) throw new Error(lastError);
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
-      if (lastError.startsWith("Storage upload returned HTTP") && !lastError.includes("HTTP 5") && !lastError.includes("HTTP 429")) {
-        throw err;
-      }
+      if (!retryable) throw err;
     }
     if (attempt + 1 < MAX_ATTEMPTS) await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** attempt));
   }

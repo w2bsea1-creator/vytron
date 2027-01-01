@@ -81,7 +81,9 @@ async function headersOnly(target: string) {
       contentRange: response.headers.get("content-range"),
       acceptRanges: response.headers.get("accept-ranges"),
     };
-    await response.body?.cancel();
+    // Do not wait for a large Storage body to be cancelled; the headers are
+    // sufficient for this diagnostic and cancel can itself stall on a stream.
+    void response.body?.cancel().catch(() => undefined);
     return result;
   }
   throw new Error("Redirect chain did not produce a response");

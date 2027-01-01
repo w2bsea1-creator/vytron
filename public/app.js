@@ -118,6 +118,7 @@ async function loadStatus() {
     const status = await api('/api/status');
     state.status = status;
     state.settings = status.settings || state.settings;
+    renderCookiesState(status.settings);
     state.configured = status.configured !== false;
     state.realtime = status.realtime !== false;
     updateSetupBanner(status);
@@ -680,6 +681,42 @@ $('#set-connections').addEventListener('input', (event) => {
 });
 $('#set-ratelimit').addEventListener('change', (event) => {
   pushSettings({ rateLimit: Number(event.target.value) });
+});
+
+function renderCookiesState(settings) {
+  const label = $('#cookies-state');
+  if (!label) return;
+  if (settings?.hasCookies) {
+    const when = settings.cookiesUpdatedAt ? new Date(settings.cookiesUpdatedAt).toLocaleString() : '';
+    label.textContent = `saved · ${Math.round((settings.cookiesLength || 0) / 1024) || 1} KB${when ? ` · ${when}` : ''}`;
+  } else {
+    label.textContent = 'not set';
+  }
+}
+
+$('#btn-save-cookies').addEventListener('click', async () => {
+  const value = $('#set-cookies').value;
+  if (!value.trim()) return toast('Paste a cookies.txt export first', 'err');
+  try {
+    const result = await api('/api/settings', { method: 'POST', body: { cookies: value } });
+    state.settings = result.settings;
+    renderCookiesState(result.settings);
+    $('#set-cookies').value = '';
+    toast('Cookies saved — new media jobs will use them', 'ok');
+  } catch (error) {
+    toast(error.message, 'err');
+  }
+});
+
+$('#btn-clear-cookies').addEventListener('click', async () => {
+  try {
+    const result = await api('/api/settings', { method: 'POST', body: { cookies: '' } });
+    state.settings = result.settings;
+    renderCookiesState(result.settings);
+    toast('Cookies cleared');
+  } catch (error) {
+    toast(error.message, 'err');
+  }
 });
 
 document.addEventListener('keydown', (event) => {

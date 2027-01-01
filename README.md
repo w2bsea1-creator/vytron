@@ -219,6 +219,24 @@ never calls the broker.
 Links never appear in the public workflow log: the dispatch input is only a job
 id, and the URL is read from the database with the service key.
 
+### YouTube needs cookies on a runner
+
+Google answers datacenter IPs (including GitHub's) with *"Sign in to confirm
+you're not a bot"*. The runner retries with the alternate player clients
+(`android`, `ios`, `tv`, `web_safari`, `mweb`) first; when YouTube still refuses,
+attach a cookiejar:
+
+1. Install a "cookies.txt" browser extension, open youtube.com while signed in
+   (ideally a throwaway account), export **Netscape** format.
+2. Dashboard → **Settings → YouTube cookies** → paste → **Save cookies**.
+   It is stored in `vytron_settings.cookies` (service-role only) and never sent
+   back to the browser (the UI only shows *saved · 12 KB*).
+3. Every media job then runs with `--cookies`, and the header of a failure tells
+   you if the jar expired.
+
+Everything else — direct files, torrents, Vimeo, SoundCloud, TikTok, Twitch and
+the other ~1,700 extractors — works without cookies.
+
 ### Limits worth knowing
 
 | Limit | What it means here |

@@ -282,6 +282,21 @@
         </div>
 
         <div class="card wide">
+          <h3>YouTube cookies <span class="muted" id="cookies-state">—</span></h3>
+          <p class="muted">
+            YouTube refuses datacenter IPs (“Sign in to confirm you’re not a bot”). Export a
+            <code>cookies.txt</code> for youtube.com with a browser extension, paste it here once and it
+            is attached to every media job. Stored server-side and never sent back to this page.
+          </p>
+          <textarea id="set-cookies" rows="4" spellcheck="false"
+            placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;1799999999&#9;SID&#9;…"></textarea>
+          <div class="cookies-actions">
+            <button id="btn-save-cookies">Save cookies</button>
+            <button class="ghost" id="btn-clear-cookies">Clear</button>
+          </div>
+        </div>
+
+        <div class="card wide">
           <h3>Engine details</h3>
           <dl class="kv" id="engine-kv"></dl>
         </div>

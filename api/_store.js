@@ -268,10 +268,15 @@ export async function signedFileUrl(objectPath, { expires = 3600, download = nul
 export async function getSettings() {
   const rows = await rest('vytron_settings?select=*&id=eq.1&limit=1');
   const row = rows?.[0] || {};
+  const cookies = typeof row.cookies === 'string' ? row.cookies : '';
   return {
     concurrency: Number(row.concurrency) || 2,
     connections: Number(row.connections) || 16,
     rateLimit: Number(row.rate_limit) || 0,
+    // Never send the cookie jar itself to the browser — only its presence.
+    hasCookies: cookies.trim().length > 0,
+    cookiesLength: cookies.length,
+    cookiesUpdatedAt: row.cookies_updated_at || null,
   };
 }
 
@@ -280,6 +285,15 @@ export async function saveSettings(patch = {}) {
   if (patch.concurrency !== undefined) update.concurrency = clamp(Number(patch.concurrency), 1, 8, 2);
   if (patch.connections !== undefined) update.connections = clamp(Number(patch.connections), 1, 32, 16);
   if (patch.rateLimit !== undefined) update.rate_limit = Math.max(0, Number(patch.rateLimit) || 0);
+  if (patch.cookies !== undefined) {
+    const jar = String(patch.cookies || '').trim();
+    if (jar.length > 400_000) throw new StoreError('cookies.txt is too large (max 400 KB)', 413);
+    if (jar && !/^(#\s*Netscape HTTP Cookie File|#HttpOnly_|\.|[a-z0-9-]+\.[a-z]{2,}\s)/im.test(jar)) {
+      throw new StoreError('that does not look like a Netscape cookies.txt export', 400);
+    }
+    update.cookies = jar || null;
+    update.cookies_updated_at = jar ? new Date().toISOString() : null;
+  }
   if (Object.keys(update).length) {
     update.updated_at = new Date().toISOString();
     await rest('vytron_settings?id=eq.1', { method: 'PATCH', body: update });

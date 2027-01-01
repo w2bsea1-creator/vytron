@@ -42,10 +42,28 @@ async function inspect(target: string, range?: string) {
 }
 
 export async function GET(req: Request) {
-  const id = new URL(req.url).searchParams.get("id") ?? "";
+  const url = new URL(req.url);
+  const id = url.searchParams.get("id") ?? "";
   if (!UUID.test(id)) return Response.json({ error: "invalid job id" }, { status: 400 });
   const target = `https://vytron-v2-sea.vercel.app/api/jobs/${id}/file`;
   try {
+    if (url.searchParams.get("mode") === "meta") {
+      const response = await fetch(target, { cache: "no-store", redirect: "manual" });
+      const location = response.headers.get("location");
+      const parsed = location ? new URL(location, target) : null;
+      const body = await response.text();
+      return Response.json({
+        target,
+        status: response.status,
+        contentType: response.headers.get("content-type"),
+        contentLength: response.headers.get("content-length"),
+        location: parsed ? { origin: parsed.origin, path: parsed.pathname, queryKeys: [...parsed.searchParams.keys()] } : null,
+        body: body.slice(0, 1000),
+      });
+    }
+    if (url.searchParams.get("mode") === "range") {
+      return Response.json({ target, range: await inspect(target, "bytes=0-1023") });
+    }
     return Response.json({ target, full: await inspect(target), range: await inspect(target, "bytes=0-1023") });
   } catch (err) {
     return Response.json({ target, error: err instanceof Error ? err.message : String(err) }, { status: 500 });

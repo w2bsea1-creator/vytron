@@ -40,7 +40,6 @@ async function createTables(): Promise<void> {
       "log" text,
       "file_path" text,
       "file_key" text,
-      "worker_id" text,
       "file_name" text,
       "file_size" bigint,
       "heartbeat_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -52,7 +51,6 @@ async function createTables(): Promise<void> {
   `);
   // Existing installations need the same additive migration as a fresh table.
   await db.execute(sql`ALTER TABLE "jobs" ADD COLUMN IF NOT EXISTS "file_key" text`);
-  await db.execute(sql`ALTER TABLE "jobs" ADD COLUMN IF NOT EXISTS "worker_id" text`);
   await db.execute(
     sql`ALTER TABLE "jobs" ADD COLUMN IF NOT EXISTS "heartbeat_at" timestamp with time zone DEFAULT now() NOT NULL`,
   );

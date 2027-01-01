@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import type { Readable } from "node:stream";
-import { and, desc, eq, inArray, isNull, lt, ne, or } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, or } from "drizzle-orm";
 import { db } from "@/db";
 import { ensureSchema } from "@/db/ensure";
 import { jobs } from "@/db/schema";
@@ -59,7 +59,6 @@ type Live = JobSpec & {
   error: string | null;
   filePath: string | null;
   fileKey: string | null;
-  workerId: string;
   fileName: string | null;
   fileSize: number | null;
   createdAt: number;
@@ -252,7 +251,6 @@ class JobManager {
   private subs = new Map<string, Set<(job: JobDTO) => void>>();
   private booting: Promise<void> | null = null;
   private lastSweep = 0;
-  private workerId = randomUUID();
 
   async boot(): Promise<void> {
     // Creates the tables on a database that has never seen them.
@@ -304,22 +302,12 @@ class JobManager {
           eq(jobs.videoId, spec.videoId),
           eq(jobs.kind, spec.kind),
           eq(jobs.label, spec.label),
-          inArray(jobs.status, [...ACTIVE_STATUSES, "ready"]),
+          eq(jobs.status, "ready"),
         ),
       )
       .orderBy(desc(jobs.createdAt))
       .limit(1);
-    if (existing && ACTIVE_STATUSES.includes(existing.status as JobStatus)) {
-      // The row is shared across instances; do not start a duplicate just
-      // because this process does not have the other instance's live map.
-      return rowToDTO(existing);
-    }
-    if (
-      existing?.status === "ready" &&
-      existing.expiresAt &&
-      existing.expiresAt.getTime() > now + 60_000 &&
-      (existing.fileKey || !process.env.VERCEL)
-    ) {
+    if (existing?.expiresAt && existing.expiresAt.getTime() > now + 60_000 && !this.live.has(existing.id)) {
       return rowToDTO(existing);
     }
 
@@ -357,7 +345,6 @@ class JobManager {
       error: null,
       filePath: null,
       fileKey: null,
-      workerId: this.workerId,
       fileName: null,
       fileSize: null,
       createdAt: now,
@@ -392,7 +379,6 @@ class JobManager {
       clientArgs: job.clientArgs,
       estBytes: job.estBytes,
       status: "queued",
-      workerId: this.workerId,
       createdAt: new Date(now),
     });
 
@@ -604,7 +590,7 @@ class JobManager {
   private async persist(job: Live, critical = false): Promise<void> {
     job.lastPersist = Date.now();
     try {
-      const updated = await db
+      await db
         .update(jobs)
         .set({
           status: job.status,
@@ -614,7 +600,6 @@ class JobManager {
           error: job.error,
           filePath: job.filePath,
           fileKey: job.fileKey,
-          workerId: this.workerId,
           fileName: job.fileName,
           fileSize: job.fileSize,
           heartbeatAt: new Date(),
@@ -623,15 +608,7 @@ class JobManager {
           expiresAt: toDate(job.expiresAt),
           log: job.status === "failed" ? job.log.slice(-40).join("\n").slice(0, 8000) : null,
         })
-        .where(
-          and(
-            eq(jobs.id, job.id),
-            eq(jobs.workerId, this.workerId),
-            inArray(jobs.status, ACTIVE_STATUSES),
-          ),
-        )
-        .returning({ id: jobs.id });
-      if (critical && updated.length === 0) throw new Error("Transfer ownership changed");
+        .where(eq(jobs.id, job.id));
     } catch (err) {
       console.error("[sluice] could not persist transfer", job.id, err);
       if (critical) throw err;
@@ -886,21 +863,16 @@ class JobManager {
   /** Fail only transfers whose owner has stopped reporting a heartbeat. */
   private async failStale(): Promise<void> {
     const now = Date.now();
-    const stale = and(
-      or(
-        and(eq(jobs.status, "queued"), lt(jobs.createdAt, new Date(now - 15 * 60_000))),
-        and(
-          eq(jobs.status, "downloading"),
-          lt(jobs.heartbeatAt, new Date(now - config.stallTimeoutMs)),
-        ),
-        and(
-          eq(jobs.status, "processing"),
-          lt(jobs.heartbeatAt, new Date(now - config.maxJobMs)),
-        ),
+    const stale = or(
+      and(eq(jobs.status, "queued"), lt(jobs.createdAt, new Date(now - 15 * 60_000))),
+      and(
+        eq(jobs.status, "downloading"),
+        lt(jobs.heartbeatAt, new Date(now - config.stallTimeoutMs)),
       ),
-      // Never recover a job from this process's own live map. Another worker
-      // may own it, or it may be a legacy row with no worker id yet.
-      or(isNull(jobs.workerId), ne(jobs.workerId, this.workerId)),
+      and(
+        eq(jobs.status, "processing"),
+        lt(jobs.heartbeatAt, new Date(now - config.maxJobMs)),
+      ),
     );
     const candidates = await db.select({ id: jobs.id, fileKey: jobs.fileKey }).from(jobs).where(stale);
     if (candidates.length === 0) return;
@@ -915,7 +887,6 @@ class JobManager {
         heartbeatAt: new Date(now),
         filePath: null,
         fileKey: null,
-        workerId: null,
       })
       .where(and(stale, inArray(jobs.id, ids)))
       .returning({ id: jobs.id });

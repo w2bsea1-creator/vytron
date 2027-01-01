@@ -34,7 +34,6 @@ export const jobs = pgTable(
     log: text("log"),
     filePath: text("file_path"),
     fileKey: text("file_key"),
-    workerId: text("worker_id"),
     fileName: text("file_name"),
     fileSize: bigint("file_size", { mode: "number" }),
     heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }).notNull().defaultNow(),

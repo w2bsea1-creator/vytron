@@ -21,6 +21,13 @@ export const pool =
   new Pool({
     connectionString: databaseUrl,
     connectionTimeoutMillis: 10_000,
+    // Each serverless route/process can own a pool. Supavisor session mode has
+    // a small global client limit, so use one socket per process and release
+    // idle sockets promptly instead of retaining the pg default of 30 seconds.
+    max: 1,
+    idleTimeoutMillis: 1_000,
+    allowExitOnIdle: true,
+    application_name: "sluice",
   });
 
 // Every route bundle evaluates this module separately, in production too.

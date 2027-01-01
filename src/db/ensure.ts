@@ -39,14 +39,21 @@ async function createTables(): Promise<void> {
       "error" text,
       "log" text,
       "file_path" text,
+      "file_key" text,
       "file_name" text,
       "file_size" bigint,
+      "heartbeat_at" timestamp with time zone DEFAULT now() NOT NULL,
       "created_at" timestamp with time zone DEFAULT now() NOT NULL,
       "started_at" timestamp with time zone,
       "finished_at" timestamp with time zone,
       "expires_at" timestamp with time zone
     )
   `);
+  // Existing installations need the same additive migration as a fresh table.
+  await db.execute(sql`ALTER TABLE "jobs" ADD COLUMN IF NOT EXISTS "file_key" text`);
+  await db.execute(
+    sql`ALTER TABLE "jobs" ADD COLUMN IF NOT EXISTS "heartbeat_at" timestamp with time zone DEFAULT now() NOT NULL`,
+  );
   await db.execute(
     sql`CREATE INDEX IF NOT EXISTS "jobs_owner_idx" ON "jobs" USING btree ("owner_hash", "created_at")`,
   );

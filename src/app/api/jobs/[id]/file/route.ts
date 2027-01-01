@@ -1,23 +1,14 @@
 import fs from "node:fs";
-import path from "node:path";
 import { Readable } from "node:stream";
 import { fail } from "@/lib/http";
 import { jobManager } from "@/lib/queue";
+import { contentType, openFile } from "@/lib/storage";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 type Ctx = { params: Promise<{ id: string }> };
-
-const MIME: Record<string, string> = {
-  ".mp4": "video/mp4",
-  ".webm": "video/webm",
-  ".mkv": "video/x-matroska",
-  ".m4a": "audio/mp4",
-  ".mp3": "audio/mpeg",
-  ".opus": "audio/ogg",
-};
 
 function disposition(name: string): string {
   const ascii = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "'");
@@ -38,6 +29,42 @@ export async function GET(req: Request, ctx: Ctx) {
     .file(id)
     .catch(() => null);
   if (!file) return fail(404, "gone", "That file is no longer on the server. Start the transfer again.");
+
+  if (file.key) {
+    try {
+      const upstream = await openFile(file.key, req.headers.get("range"));
+      const headers = new Headers({
+        "Content-Type": contentType(file.name),
+        "Content-Disposition": disposition(file.name),
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, no-store, no-transform",
+        "X-Content-Type-Options": "nosniff",
+      });
+      for (const name of ["content-type", "content-length", "content-range", "accept-ranges"]) {
+        const value = upstream.headers.get(name);
+        if (value) headers.set(name, value);
+      }
+      if (upstream.status === 416) {
+        return new Response(upstream.body, { status: 416, headers });
+      }
+      if (!upstream.ok) {
+        await upstream.body?.cancel();
+        return fail(
+          upstream.status === 404 ? 404 : 502,
+          upstream.status === 404 ? "gone" : "storage_unavailable",
+          upstream.status === 404
+            ? "That file is no longer on the server. Start the transfer again."
+            : "The file store is temporarily unavailable. Try again.",
+        );
+      }
+      return new Response(upstream.body, { status: upstream.status, headers });
+    } catch (err) {
+      console.error("[sluice] storage download failed", err);
+      return fail(503, "storage_unavailable", "The file store is temporarily unavailable. Try again.");
+    }
+  }
+
+  if (!file.path) return fail(404, "gone", "That file is no longer on the server. Start the transfer again.");
 
   const total = file.size;
   let start = 0;
@@ -60,7 +87,7 @@ export async function GET(req: Request, ctx: Ctx) {
   }
 
   const headers = new Headers({
-    "Content-Type": MIME[path.extname(file.name).toLowerCase()] ?? "application/octet-stream",
+    "Content-Type": contentType(file.name),
     "Content-Length": String(end - start + 1),
     "Content-Disposition": disposition(file.name),
     "Accept-Ranges": "bytes",

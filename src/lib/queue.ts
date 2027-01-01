@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import type { Readable } from "node:stream";
-import { and, desc, eq, inArray, lt } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, or } from "drizzle-orm";
 import { db } from "@/db";
 import { ensureSchema } from "@/db/ensure";
 import { jobs } from "@/db/schema";
@@ -15,6 +15,7 @@ import { config } from "./config";
 import { baseArgs, getEngine } from "./engine";
 import { classify, EngineError, isEngineError } from "./errors";
 import { formatBytes } from "./format";
+import { deleteFile, storageConfigured, storageKey, uploadFile } from "./storage";
 import {
   ACTIVE_STATUSES,
   isActiveStatus,
@@ -57,6 +58,7 @@ type Live = JobSpec & {
   eta: number | null;
   error: string | null;
   filePath: string | null;
+  fileKey: string | null;
   fileName: string | null;
   fileSize: number | null;
   createdAt: number;
@@ -259,16 +261,8 @@ class JobManager {
   private async doBoot(): Promise<void> {
     await fsp.mkdir(config.jobsDir, { recursive: true });
     try {
-      // Anything still marked active belongs to a previous process.
-      await db
-        .update(jobs)
-        .set({
-          status: "failed",
-          phase: null,
-          error: "The server restarted in the middle of this transfer. Start it again.",
-          finishedAt: new Date(),
-        })
-        .where(inArray(jobs.status, [...ACTIVE_STATUSES]));
+      // Another Vercel instance may own a healthy active transfer. Only stale
+      // heartbeats are recoverable; a fresh boot must not fail those jobs.
       await this.sweep(true);
     } catch (err) {
       console.error("[sluice] queue recovery failed", err);
@@ -350,6 +344,7 @@ class JobManager {
       eta: null,
       error: null,
       filePath: null,
+      fileKey: null,
       fileName: null,
       fileSize: null,
       createdAt: now,
@@ -461,19 +456,26 @@ class JobManager {
     }
     const row = await this.row(id);
     if (!row || row.ownerHash !== ownerHash) return "not_found";
+    if (row.fileKey) {
+      await deleteFile(row.fileKey).catch((err) => console.error("[sluice] storage cleanup failed", id, err));
+    }
     await db.delete(jobs).where(eq(jobs.id, id));
     this.live.delete(id);
     await removeDir(id);
     return "removed";
   }
 
-  async file(id: string): Promise<{ path: string; name: string; size: number } | null> {
+  async file(id: string): Promise<
+    { path: string; key?: never; name: string; size: number } | { key: string; path?: never; name: string; size: number } | null
+  > {
     if (!JOB_ID.test(id)) return null;
     await this.boot();
     const row = await this.row(id);
-    if (!row || row.status !== "ready" || !row.filePath || !row.fileName) return null;
+    if (!row || row.status !== "ready" || !row.fileName || row.fileSize == null) return null;
     if (row.expiresAt && row.expiresAt.getTime() < Date.now()) return null;
-    // The path must still be inside this transfer's own directory.
+    if (row.fileKey) return { key: row.fileKey, name: row.fileName, size: Number(row.fileSize) };
+    if (!row.filePath) return null;
+    // Older rows can still use their instance-local file as a fallback.
     const resolved = path.resolve(row.filePath);
     if (!resolved.startsWith(jobDir(id) + path.sep)) return null;
     const stat = await fsp.stat(resolved).catch(() => null);
@@ -585,7 +587,7 @@ class JobManager {
     }
   }
 
-  private async persist(job: Live): Promise<void> {
+  private async persist(job: Live, critical = false): Promise<void> {
     job.lastPersist = Date.now();
     try {
       await db
@@ -597,8 +599,10 @@ class JobManager {
           container: job.container,
           error: job.error,
           filePath: job.filePath,
+          fileKey: job.fileKey,
           fileName: job.fileName,
           fileSize: job.fileSize,
+          heartbeatAt: new Date(),
           startedAt: toDate(job.startedAt),
           finishedAt: toDate(job.finishedAt),
           expiresAt: toDate(job.expiresAt),
@@ -607,6 +611,7 @@ class JobManager {
         .where(eq(jobs.id, job.id));
     } catch (err) {
       console.error("[sluice] could not persist transfer", job.id, err);
+      if (critical) throw err;
     }
   }
 
@@ -686,6 +691,30 @@ class JobManager {
       job.expiresAt = Date.now() + config.fileTtlMs;
       if (job.video) job.video = { ...job.video, finished: true };
       if (job.audio) job.audio = { ...job.audio, finished: true };
+
+      if (storageConfigured()) {
+        job.fileKey = storageKey(job.id, ext);
+        job.status = "processing";
+        job.phase = "finish";
+        // Save the object key before upload, and make this persistence critical:
+        // a ready row must always point at durable storage on every instance.
+        await this.persist(job, true);
+        try {
+          await uploadFile(job.fileKey, output.file);
+        } catch (err) {
+          throw new EngineError(
+            "storage",
+            `The file was downloaded but could not be saved for download. ${err instanceof Error ? err.message : String(err)}`,
+            { status: 503, retryable: true },
+          );
+        }
+        await this.persist(job, true);
+      } else if (process.env.VERCEL) {
+        throw new EngineError("storage", "Durable file storage is not configured on this server.", {
+          status: 503,
+          retryable: true,
+        });
+      }
       await this.finish(job, "ready");
     } catch (err) {
       if (!isEngineError(err)) console.error("[sluice] transfer error", err);
@@ -813,9 +842,14 @@ class JobManager {
     }
     if (status !== "ready") {
       job.phase = null;
+      if (job.fileKey) {
+        await deleteFile(job.fileKey).catch((err) => console.error("[sluice] storage cleanup failed", job.id, err));
+      }
+      job.fileKey = null;
+      job.filePath = null;
       await removeDir(job.id);
     }
-    await this.persist(job);
+    await this.persist(job, status === "ready");
     this.emitNow(job);
     // Keep the detailed view around briefly, then let Postgres answer for it.
     const timer = setTimeout(() => {
@@ -823,6 +857,44 @@ class JobManager {
     }, 10 * 60_000);
     timer.unref?.();
     this.pump();
+  }
+
+  /** Fail only transfers whose owner has stopped reporting a heartbeat. */
+  private async failStale(): Promise<void> {
+    const now = Date.now();
+    const stale = or(
+      and(eq(jobs.status, "queued"), lt(jobs.createdAt, new Date(now - 15 * 60_000))),
+      and(
+        eq(jobs.status, "downloading"),
+        lt(jobs.heartbeatAt, new Date(now - config.stallTimeoutMs)),
+      ),
+      and(
+        eq(jobs.status, "processing"),
+        lt(jobs.heartbeatAt, new Date(now - config.maxJobMs)),
+      ),
+    );
+    const candidates = await db.select({ id: jobs.id, fileKey: jobs.fileKey }).from(jobs).where(stale);
+    if (candidates.length === 0) return;
+    const ids = candidates.map((row) => row.id);
+    const updated = await db
+      .update(jobs)
+      .set({
+        status: "failed",
+        phase: null,
+        error: "The transfer stopped responding. Start it again.",
+        finishedAt: new Date(now),
+        heartbeatAt: new Date(now),
+        filePath: null,
+        fileKey: null,
+      })
+      .where(and(stale, inArray(jobs.id, ids)))
+      .returning({ id: jobs.id });
+    const updatedIds = new Set(updated.map((row) => row.id));
+    for (const row of candidates) {
+      if (updatedIds.has(row.id) && row.fileKey) {
+        await deleteFile(row.fileKey).catch((err) => console.error("[sluice] stale storage cleanup failed", row.id, err));
+      }
+    }
   }
 
   private async tick(): Promise<void> {
@@ -846,18 +918,21 @@ class JobManager {
 
   /** Janitor: delete expired files, forget old history, clear directories nobody owns. */
   private async sweep(includeOrphans: boolean): Promise<void> {
+    await this.failStale();
     const now = new Date();
     const expired = await db
-      .select({ id: jobs.id })
+      .select({ id: jobs.id, fileKey: jobs.fileKey })
       .from(jobs)
       .where(and(eq(jobs.status, "ready"), lt(jobs.expiresAt, now)));
-    for (const { id } of expired) {
+    for (const { id, fileKey } of expired) {
+      if (fileKey) await deleteFile(fileKey).catch((err) => console.error("[sluice] expired storage cleanup failed", id, err));
       await removeDir(id);
-      await db.update(jobs).set({ status: "expired", filePath: null }).where(eq(jobs.id, id));
+      await db.update(jobs).set({ status: "expired", filePath: null, fileKey: null }).where(eq(jobs.id, id));
       const live = this.live.get(id);
       if (live) {
         live.status = "expired";
         live.filePath = null;
+        live.fileKey = null;
         this.emitNow(live);
       }
     }

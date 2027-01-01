@@ -251,7 +251,9 @@ async function submitDownload() {
   button.disabled = true;
   try {
     const result = await api('/api/jobs', { method: 'POST', body: { urls, ...collectOptions() } });
-    toast(`Queued ${result.created.length} download${result.created.length > 1 ? 's' : ''}`, 'ok');
+    const queued = `Queued ${result.created.length} download${result.created.length > 1 ? 's' : ''}`;
+    // actions mode: the runner may be waiting for the next scheduled slot
+    toast(result.mode === 'scheduled' && result.note ? result.note : queued, 'ok');
     $('#url-input').value = '';
     $('#preview').hidden = true;
     applyJobs(result.jobs);

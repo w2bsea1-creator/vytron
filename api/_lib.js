@@ -10,10 +10,33 @@
  *   VYTRON_ENGINE_TOKEN  shared secret               (optional)
  */
 
+import { actionsConfigured } from './_store.js';
+
 const RAW_ENGINE = (process.env.VYTRON_ENGINE_URL || '').trim();
 export const ENGINE = RAW_ENGINE.replace(/\/+$/, '');
 export const TOKEN = (process.env.VYTRON_ENGINE_TOKEN || '').trim();
 export const configured = ENGINE.length > 0;
+
+/**
+ * Two ways to run Vytron from Vercel:
+ *
+ *   engine   — proxy every call to a real engine (VPS / Oracle free tier / Docker)
+ *   actions  — no server at all: jobs are dispatched to GitHub Actions runners,
+ *              files land in Supabase storage
+ *
+ * `VYTRON_MODE` wins; otherwise an engine URL implies `engine`, and Supabase
+ * credentials imply `actions`.
+ */
+export const MODE = (() => {
+  const explicit = (process.env.VYTRON_MODE || '').trim().toLowerCase();
+  if (explicit === 'engine' || explicit === 'actions') return explicit;
+  if (configured) return 'engine';
+  if (actionsConfigured) return 'actions';
+  return 'none';
+})();
+
+export const isActions = MODE === 'actions';
+export const isEngine = MODE === 'engine';
 
 export function engineUrl(pathname, search = '') {
   const suffix = search ? (search.startsWith('?') ? search : `?${search}`) : '';
@@ -38,9 +61,10 @@ export function notConfigured(res, { soft = false } = {}) {
     configured: false,
     error: 'engine_not_configured',
     message:
-      'This deployment is only the dashboard. Point VYTRON_ENGINE_URL at your Vytron engine ' +
-      "(docker run -p 3000:3000 ghcr.io/… or `npm start` on a VPS).",
-    docs: 'https://github.com/w2bsea1-creator/vytron#docker',
+      'This deployment is only the dashboard. Either point VYTRON_ENGINE_URL at your Vytron engine ' +
+      '(docker run -p 3000:3000 …) or set SUPABASE_URL + SUPABASE_SERVICE_KEY to run downloads on ' +
+      'GitHub Actions runners.',
+    docs: 'https://github.com/w2bsea1-creator/vytron#deploy-the-dashboard-on-vercel',
   };
   return sendJson(res, soft ? 200 : 503, payload);
 }

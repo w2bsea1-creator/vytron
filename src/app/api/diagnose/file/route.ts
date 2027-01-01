@@ -44,8 +44,7 @@ async function inspect(target: string, range?: string) {
 export async function GET(req: Request) {
   const id = new URL(req.url).searchParams.get("id") ?? "";
   if (!UUID.test(id)) return Response.json({ error: "invalid job id" }, { status: 400 });
-  const host = process.env.VERCEL_PROJECT_PRODUCTION_URL || "vytron-v2-sea.vercel.app";
-  const target = `https://${host}/api/jobs/${id}/file`;
+  const target = `https://vytron-v2-sea.vercel.app/api/jobs/${id}/file`;
   try {
     return Response.json({ target, full: await inspect(target), range: await inspect(target, "bytes=0-1023") });
   } catch (err) {

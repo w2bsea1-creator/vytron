@@ -1,15 +1,24 @@
 #!/usr/bin/env node
 /**
- * Vytron runner — executes ONE queued job on a GitHub Actions runner.
+ * Vytron runner — claims one queued job and downloads it on a GitHub Actions
+ * runner.
  *
  * Why a runner? Serverless platforms cannot keep native binaries or a long-lived
  * process, but a public-repository GitHub runner is free, has 4 CPUs / 16 GB RAM,
- * a 14 GB disk and a 6-hour limit — and it already ships aria2c, ffmpeg and
- * python. So the download happens here and the finished file is uploaded into
- * Supabase storage, where the dashboard streams it from.
+ * a 14 GB disk and a 6-hour limit — and it ships aria2c, ffmpeg and python. The
+ * finished file is uploaded into Supabase storage, where the dashboard streams it
+ * from.
+ *
+ * Credentials: no repository secrets are required. The runner mints a GitHub OIDC
+ * token (`permissions: id-token: write`) and trades it at /api/runner/creds for
+ * the Supabase URL + service key, which the dashboard only hands to verified runs
+ * of this repository on `main`. Set SUPABASE_URL/SUPABASE_SERVICE_KEY instead to
+ * skip the broker (e.g. when you do have repository secrets).
  *
  * Inputs (environment):
- *   SUPABASE_URL, SUPABASE_SERVICE_KEY, JOB_ID
+ *   JOB_ID          optional — without it the oldest queued job is claimed
+ *   VYTRON_API_BASE dashboard origin used for the credential broker
+ *   SUPABASE_URL, SUPABASE_SERVICE_KEY   optional direct credentials
  *   VYTRON_BUCKET   default "vytron"
  *   VYTRON_WORKDIR  default "$RUNNER_TEMP/vytron"
  */
@@ -19,10 +28,12 @@ import { mkdir, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 
-const SUPABASE = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-const KEY = (process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-const JOB_ID = (process.env.JOB_ID || '').trim();
+let SUPABASE = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+let KEY = (process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+let JOB_ID = (process.env.JOB_ID || '').trim();
 const BUCKET = (process.env.VYTRON_BUCKET || 'vytron').trim();
+const API_BASE = (process.env.VYTRON_API_BASE || 'https://vytron-ten.vercel.app').trim().replace(/\/+$/, '');
+const OIDC_AUDIENCE = (process.env.VYTRON_OIDC_AUD || 'vytron').trim();
 const WORK = process.env.VYTRON_WORKDIR || path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'vytron');
 const RUN_URL =
   process.env.GITHUB_RUN_ID && process.env.GITHUB_REPOSITORY
@@ -31,9 +42,40 @@ const RUN_URL =
 
 const MAX_LOG = 8;
 
-if (!SUPABASE || !KEY || !JOB_ID) {
-  console.error('runner: SUPABASE_URL, SUPABASE_SERVICE_KEY and JOB_ID are required');
-  process.exit(2);
+/* ------------------------------------------------------------ credentials */
+
+/** Short-lived OIDC token minted by the Actions runtime (no secret needed). */
+async function githubOidcToken() {
+  const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+  const requestToken = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+  if (!url || !requestToken) {
+    throw new Error(
+      'no OIDC endpoint — add `permissions: id-token: write` to the workflow, or set SUPABASE_URL/SUPABASE_SERVICE_KEY',
+    );
+  }
+  const endpoint = `${url}${url.includes('?') ? '&' : '?'}audience=${encodeURIComponent(OIDC_AUDIENCE)}`;
+  const res = await fetch(endpoint, { headers: { authorization: `Bearer ${requestToken}` } });
+  if (!res.ok) throw new Error(`could not mint OIDC token (${res.status})`);
+  const data = await res.json();
+  if (!data.value) throw new Error('OIDC endpoint returned no token');
+  return data.value;
+}
+
+async function bootstrapCredentials() {
+  if (SUPABASE && KEY) return;
+
+  const token = await githubOidcToken();
+  const res = await fetch(`${API_BASE}/api/runner/creds`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`credential broker refused (${res.status}): ${text.slice(0, 200)}`);
+
+  const data = JSON.parse(text || '{}');
+  if (!data.supabase_url || !data.supabase_key) throw new Error('credential broker returned incomplete data');
+  SUPABASE = String(data.supabase_url).replace(/\/+$/, '');
+  KEY = String(data.supabase_key);
 }
 
 /* --------------------------------------------------------------- supabase */
@@ -313,7 +355,37 @@ function runProcess(bin, args, { onLine, cwd }) {
 
 /* --------------------------------------------------------------------- main */
 
+/** Atomically take the oldest queued job (used by the scheduled workflow). */
+async function claimNext() {
+  const queued = await rest('vytron_jobs?select=id&status=eq.queued&order=created_at.asc&limit=1');
+  if (!queued?.length) return null;
+
+  const id = queued[0].id;
+  const claimed = await rest(`vytron_jobs?id=eq.${id}&status=eq.queued&select=id`, {
+    method: 'PATCH',
+    headers: { prefer: 'return=representation' },
+    body: {
+      status: 'downloading',
+      stage: 'claimed by runner',
+      started_at: new Date().toISOString(),
+      runner: RUN_URL,
+    },
+  });
+  return claimed?.length ? id : null;
+}
+
 async function main() {
+  await bootstrapCredentials();
+
+  if (!JOB_ID) {
+    JOB_ID = await claimNext();
+    if (!JOB_ID) {
+      console.log('runner: queue empty');
+      return;
+    }
+    console.log(`runner: claimed ${JOB_ID}`);
+  }
+
   const job = await getJob();
   if (!job) throw new Error(`job ${JOB_ID} not found`);
   if (job.status === 'canceled') {

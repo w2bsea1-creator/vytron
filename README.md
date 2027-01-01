@@ -190,19 +190,26 @@ per file, matching the free plan).
 Redeploy after saving. With `GITHUB_TOKEN` the dashboard starts a run the moment
 you add a link; without it jobs wait for the scheduled workflow (every 10 min).
 
-### 3. Repository secrets (Settings → Secrets and variables → Actions)
+### 3. Repository secrets — **none needed**
 
-| Secret | Value |
-| --- | --- |
-| `SUPABASE_URL` | same URL as above |
-| `SUPABASE_SERVICE_KEY` | same service_role key |
+The workflow runs with `permissions: id-token: write` and mints a short-lived
+GitHub OIDC token. `scripts/runner.mjs` trades that token at
+`POST /api/runner/creds`, and the dashboard only releases the Supabase URL + key
+for tokens whose claims say `repository=<your repo>`, `ref=refs/heads/main` and
+`event_name=workflow_dispatch|schedule` — a fork PR or another repository gets a
+401. So there is nothing to paste into GitHub settings.
+
+If you prefer classic secrets anyway, set `SUPABASE_URL` and
+`SUPABASE_SERVICE_KEY` as repository secrets; the runner uses them directly and
+never calls the broker.
 
 ### 4. How a job runs
 
 `.github/workflows/vytron-engine.yml` checks out `scripts/`, installs `aria2` +
 `ffmpeg` + the latest `yt-dlp`, then `scripts/runner.mjs`:
 
-1. reads the job row (`url`, `options`) from Supabase,
+1. trades its OIDC token for credentials and claims the oldest queued job
+   (or a specific job id when the dashboard dispatched one),
 2. runs yt-dlp (media) or aria2c (torrents, direct files) with the same quality,
    format, turbo and rate-limit options the engine uses,
 3. PATCHes `progress`/`stage` every ~4 s — that is what the dashboard polls,
@@ -221,6 +228,7 @@ id, and the URL is read from the database with the service key.
 | Supabase storage 1 GB (free) | download big files and delete them, or upgrade |
 | Pause / resume | not supported — a runner is a single ephemeral process, so **cancel** instead |
 | Scheduled mode | up to 10 minutes of queue latency unless `GITHUB_TOKEN` is set |
+| Runner credentials | handed out by `/api/runner/creds` to verified runs of this repo only (1 h token) |
 
 ---
 

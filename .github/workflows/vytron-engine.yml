@@ -3,22 +3,31 @@ name: vytron-engine
 # Vytron's download engine. One job per run:
 #   workflow_dispatch -> instant, used by the dashboard when GITHUB_TOKEN is set
 #   schedule          -> fallback that drains the queue every 10 minutes
+#
+# No repository secrets are required: the runner mints a GitHub OIDC token and
+# trades it at /api/runner/creds for the database credentials, which the
+# dashboard only releases to runs of this repository on `main`.
 on:
   workflow_dispatch:
     inputs:
       job_id:
-        description: Vytron job id (uuid)
-        required: true
+        description: Vytron job id (uuid) — leave empty to drain the queue
+        required: false
         type: string
   schedule:
     - cron: '*/10 * * * *'
 
 permissions:
   contents: read
+  id-token: write # required to mint the OIDC token used by /api/runner/creds
 
 concurrency:
   group: vytron-${{ github.event.inputs.job_id || github.run_id }}
   cancel-in-progress: false
+
+env:
+  VYTRON_API_BASE: https://vytron-ten.vercel.app
+  VYTRON_BUCKET: vytron
 
 jobs:
   download:
@@ -31,30 +40,7 @@ jobs:
         with:
           sparse-checkout: scripts
 
-      - name: Resolve the job
-        id: claim
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-          DISPATCHED_JOB: ${{ github.event.inputs.job_id }}
-        run: |
-          set -euo pipefail
-          if [ -n "${DISPATCHED_JOB:-}" ]; then
-            JOB_ID="$DISPATCHED_JOB"
-          else
-            JOB_ID="$(node scripts/claim.mjs | tail -n 1)"
-            # The cron path prints a sentence when it claims nothing.
-            if ! printf '%s' "$JOB_ID" | grep -Eq '^[0-9a-f-]{36}$'; then
-              echo "job_id=" >> "$GITHUB_OUTPUT"
-              echo "Nothing queued."
-              exit 0
-            fi
-          fi
-          echo "job_id=$JOB_ID" >> "$GITHUB_OUTPUT"
-          echo "Claimed job $JOB_ID"
-
       - name: Install engines
-        if: steps.claim.outputs.job_id != ''
         run: |
           set -euo pipefail
           sudo apt-get update -qq
@@ -65,16 +51,10 @@ jobs:
           ffmpeg -version | head -n 1
 
       - name: Download and upload
-        if: steps.claim.outputs.job_id != ''
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-          JOB_ID: ${{ steps.claim.outputs.job_id }}
-          VYTRON_BUCKET: vytron
+          JOB_ID: ${{ github.event.inputs.job_id }}
         run: node scripts/runner.mjs
 
       - name: Summary
-        if: always() && steps.claim.outputs.job_id != ''
-        run: |
-          echo "Vytron job: ${{ steps.claim.outputs.job_id }}"
-          echo "Job status: ${{ job.status }}"
+        if: always()
+        run: echo "Vytron run finished (${{ job.status }}) — see the job list on the dashboard."

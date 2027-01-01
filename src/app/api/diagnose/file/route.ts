@@ -26,7 +26,25 @@ async function inspect(target: string, range?: string) {
     response = null;
   }
   if (!response) throw new Error("Redirect chain did not produce a response");
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  const hash = createHash("sha256");
+  const first: number[] = [];
+  let byteLength = 0;
+  if (response.body) {
+    const reader = response.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+      if (first.length < 16) first.push(...chunk.slice(0, 16 - first.length));
+      byteLength += chunk.length;
+      hash.update(chunk);
+    }
+  } else {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    first.push(...bytes.slice(0, 16));
+    byteLength = bytes.length;
+    hash.update(bytes);
+  }
   return {
     chain,
     status: response.status,
@@ -34,10 +52,10 @@ async function inspect(target: string, range?: string) {
     contentLength: response.headers.get("content-length"),
     contentRange: response.headers.get("content-range"),
     acceptRanges: response.headers.get("accept-ranges"),
-    byteLength: bytes.length,
-    firstHex: Buffer.from(bytes.slice(0, 16)).toString("hex"),
-    sha256: createHash("sha256").update(bytes).digest("hex"),
-    body: response.status >= 400 ? Buffer.from(bytes.slice(0, 1000)).toString("utf8") : undefined,
+    byteLength,
+    firstHex: Buffer.from(first).toString("hex"),
+    sha256: hash.digest("hex"),
+    body: response.status >= 400 ? Buffer.from(first).toString("utf8") : undefined,
   };
 }
 
@@ -63,6 +81,9 @@ export async function GET(req: Request) {
     }
     if (url.searchParams.get("mode") === "range") {
       return Response.json({ target, range: await inspect(target, "bytes=0-1023") });
+    }
+    if (url.searchParams.get("mode") === "full") {
+      return Response.json({ target, full: await inspect(target) });
     }
     return Response.json({ target, full: await inspect(target), range: await inspect(target, "bytes=0-1023") });
   } catch (err) {

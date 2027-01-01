@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Vytron — aria2c + yt-dlp download manager</title>
+<meta name="description" content="Universal download manager powered by aria2c and yt-dlp: 1,750+ sites, torrents and multi-connection direct downloads." />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%237c5cff'/%3E%3Cpath d='M16 7v12m0 0-5-5m5 5 5-5M9 24h14' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 6v13m0 0-5.2-5.2M16 19l5.2-5.2M8 25h16" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+      </div>
+      <div>
+        <h1>Vytron</h1>
+        <p>aria2c · yt-dlp</p>
+      </div>
+    </div>
+
+    <nav class="nav" id="nav">
+      <button class="nav-item active" data-view="downloads">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        Downloads <span class="pill" id="nav-active">0</span>
+      </button>
+      <button class="nav-item" data-view="files">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7Z" stroke="currentColor" stroke-width="2" fill="none"/></svg>
+        Library <span class="pill" id="nav-files">0</span>
+      </button>
+      <button class="nav-item" data-view="sites">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8" stroke="currentColor" stroke-width="2" fill="none"/><path d="M4 12h16M12 4c2.5 2.4 2.5 13.2 0 16M12 4C9.5 6.4 9.5 17.2 12 20" stroke="currentColor" stroke-width="1.8" fill="none"/></svg>
+        Supported sites <span class="pill" id="nav-sites">0</span>
+      </button>
+      <button class="nav-item" data-view="settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="2" fill="none"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1m-8.6 8.6-2.1 2.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        Settings
+      </button>
+    </nav>
+
+    <div class="engine-card">
+      <div class="engine-row"><span class="dot" id="dot-aria2c"></span><b>aria2c</b><span id="ver-aria2c">…</span></div>
+      <div class="engine-row"><span class="dot" id="dot-ytdlp"></span><b>yt-dlp</b><span id="ver-ytdlp">…</span></div>
+      <div class="engine-row"><span class="dot" id="dot-ffmpeg"></span><b>ffmpeg</b><span id="ver-ffmpeg">…</span></div>
+    </div>
+
+    <footer class="side-foot">
+      <span id="foot-sites">— sites</span>
+      <span class="sep">·</span>
+      <span id="foot-engine">aria2 1.37</span>
+    </footer>
+  </aside>
+
+  <main class="main">
+    <div class="setup-banner" id="setup-banner" hidden>
+      <div class="setup-icon">⚡</div>
+      <div class="setup-text">
+        <h3>Engine not connected</h3>
+        <p>
+          This page is the hosted dashboard. Downloads run on your own Vytron engine — start it with
+          <code>docker run -p 3000:3000 &lt;your-image&gt;</code> or <code>npm start</code> on a VPS, then set
+          <code>VYTRON_ENGINE_URL</code> in this project's environment variables and redeploy.
+        </p>
+      </div>
+      <a class="ghost small" href="https://github.com/w2bsea1-creator/vytron#docker" target="_blank" rel="noopener">Setup guide</a>
+    </div>
+
+    <!-- ================================ DOWNLOADS ============================ -->
+    <section class="view active" id="view-downloads">
+      <header class="page-head">
+        <div>
+          <h2>New download</h2>
+          <p>Paste any link — a video page, a playlist, a <code>magnet:</code> link or a direct file URL.</p>
+        </div>
+        <div class="head-stats" id="head-stats">
+          <div class="stat"><span id="stat-active">0</span><small>active</small></div>
+          <div class="stat"><span id="stat-queued">0</span><small>queued</small></div>
+          <div class="stat"><span id="stat-done">0</span><small>done</small></div>
+        </div>
+      </header>
+
+      <div class="composer">
+        <div class="mode-row" id="kind-switch">
+          <button class="chip active" data-kind="auto">Auto detect</button>
+          <button class="chip" data-kind="media">Video / audio</button>
+          <button class="chip" data-kind="torrent">Torrent</button>
+          <button class="chip" data-kind="direct">Direct file</button>
+        </div>
+
+        <div class="input-wrap">
+          <textarea id="url-input" rows="2" spellcheck="false"
+            placeholder="https://www.youtube.com/watch?v=…&#10;magnet:?xt=urn:btih:…&#10;https://example.com/file.zip"></textarea>
+          <div class="input-side">
+            <button class="ghost" id="btn-paste" title="Paste from clipboard">Paste</button>
+            <button class="ghost" id="btn-clear" title="Clear">Clear</button>
+          </div>
+        </div>
+
+        <div class="preview" id="preview" hidden>
+          <img id="preview-thumb" alt="" />
+          <div class="preview-body">
+            <span class="badge" id="preview-engine">yt-dlp</span>
+            <h3 id="preview-title">—</h3>
+            <p id="preview-meta">—</p>
+          </div>
+        </div>
+
+        <div class="options">
+          <label class="field" id="field-quality">
+            <span>Quality</span>
+            <select id="opt-quality">
+              <option value="best">Best available</option>
+              <option value="2160">2160p · 4K</option>
+              <option value="1440">1440p · QHD</option>
+              <option value="1080">1080p · Full HD</option>
+              <option value="720">720p · HD</option>
+              <option value="480">480p</option>
+              <option value="360">360p</option>
+            </select>
+          </label>
+
+          <label class="field">
+            <span>Mode</span>
+            <select id="opt-mode">
+              <option value="video">Video</option>
+              <option value="audio">Audio only</option>
+            </select>
+          </label>
+
+          <label class="field" id="field-audioformat" hidden>
+            <span>Audio format</span>
+            <select id="opt-audioformat">
+              <option value="mp3">MP3</option>
+              <option value="m4a">M4A</option>
+              <option value="opus">Opus</option>
+              <option value="flac">FLAC</option>
+              <option value="wav">WAV</option>
+              <option value="best">Original stream</option>
+            </select>
+          </label>
+
+          <label class="field" id="field-container">
+            <span>Container</span>
+            <select id="opt-container">
+              <option value="auto">Auto</option>
+              <option value="mp4">MP4</option>
+              <option value="mkv">MKV</option>
+              <option value="webm">WebM</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="toggles">
+          <label class="toggle"><input type="checkbox" id="opt-turbo" checked /><span></span>Turbo (aria2c multi-connection)</label>
+          <label class="toggle"><input type="checkbox" id="opt-playlist" /><span></span>Whole playlist</label>
+          <label class="toggle"><input type="checkbox" id="opt-thumb" /><span></span>Embed thumbnail</label>
+          <label class="toggle"><input type="checkbox" id="opt-meta" checked /><span></span>Embed metadata</label>
+          <label class="toggle"><input type="checkbox" id="opt-subs" /><span></span>Subtitles</label>
+          <label class="toggle"><input type="checkbox" id="opt-sponsor" /><span></span>Skip sponsor segments</label>
+        </div>
+
+        <div class="composer-foot">
+          <button class="primary" id="btn-add">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+            Start download
+          </button>
+          <span class="hint" id="add-hint">aria2c handles direct links &amp; torrents · yt-dlp covers 1,800+ sites</span>
+        </div>
+      </div>
+
+      <div class="list-head">
+        <h3>Queue</h3>
+        <div class="list-actions">
+          <button class="ghost small" id="btn-clear-done">Clear finished</button>
+        </div>
+      </div>
+      <div class="jobs" id="jobs">
+        <div class="empty" id="jobs-empty">
+          <div class="empty-icon">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+          </div>
+          <p><b>Nothing downloading yet</b></p>
+          <span>Drop a YouTube link, a magnet or a direct file URL above.</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================== FILES ============================== -->
+    <section class="view" id="view-files">
+      <header class="page-head">
+        <div>
+          <h2>Library</h2>
+          <p id="files-dir">—</p>
+        </div>
+        <div class="head-stats">
+          <div class="stat"><span id="files-count">0</span><small>files</small></div>
+          <div class="stat"><span id="files-size">0 B</span><small>on disk</small></div>
+        </div>
+      </header>
+      <div class="files-toolbar">
+        <input id="files-search" type="search" placeholder="Filter by name…" />
+        <button class="ghost small" id="btn-refresh-files">Refresh</button>
+      </div>
+      <div class="table-wrap">
+        <table class="files">
+          <thead><tr><th>Name</th><th>Size</th><th>Modified</th><th></th></tr></thead>
+          <tbody id="files-body"></tbody>
+        </table>
+        <div class="empty" id="files-empty" hidden>
+          <div class="empty-icon">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7Z" stroke="currentColor" stroke-width="1.6" fill="none"/></svg>
+          </div>
+          <p><b>The library is empty</b></p>
+          <span>Finished downloads land here.</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================== SITES ============================== -->
+    <section class="view" id="view-sites">
+      <header class="page-head">
+        <div>
+          <h2>Supported sites</h2>
+          <p>1,800+ sites, read live from <code>yt-dlp --list-extractors</code> on this machine — every entry is a site family you can paste, and direct media URLs work through aria2c too.</p>
+        </div>
+        <div class="head-stats">
+          <div class="stat"><span id="sites-count">0</span><small>extractors</small></div>
+          <div class="stat"><span id="sites-families">0</span><small>families</small></div>
+        </div>
+      </header>
+      <div class="files-toolbar">
+        <input id="sites-search" type="search" placeholder="Search 1,750+ extractors — youtube, vimeo, bilibili…" />
+      </div>
+      <div class="families" id="site-families"></div>
+      <div class="site-grid" id="site-grid"></div>
+      <p class="site-note" id="site-note"></p>
+    </section>
+
+    <!-- ================================ SETTINGS ============================= -->
+    <section class="view" id="view-settings">
+      <header class="page-head">
+        <div>
+          <h2>Settings</h2>
+          <p>Queue behaviour and aria2c connection tuning.</p>
+        </div>
+        <button class="ghost" id="btn-refresh-tools">Re-detect tools</button>
+      </header>
+
+      <div class="settings-grid">
+        <div class="card">
+          <h3>Parallel downloads</h3>
+          <p class="muted">How many jobs run at the same time.</p>
+          <div class="slider-row">
+            <input type="range" id="set-concurrency" min="1" max="6" step="1" value="2" />
+            <output id="out-concurrency">2</output>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Connections per file</h3>
+          <p class="muted">aria2c splits each file across this many connections.</p>
+          <div class="slider-row">
+            <input type="range" id="set-connections" min="1" max="32" step="1" value="16" />
+            <output id="out-connections">16</output>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Speed limit</h3>
+          <p class="muted">Global cap in KB/s — 0 means unlimited.</p>
+          <div class="slider-row">
+            <input type="number" id="set-ratelimit" min="0" step="250" value="0" />
+            <span class="muted">KB/s</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Download folder</h3>
+          <p class="muted mono" id="set-dir">—</p>
+        </div>
+
+        <div class="card wide">
+          <h3>Engine details</h3>
+          <dl class="kv" id="engine-kv"></dl>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="toast-stack" id="toasts"></div>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>

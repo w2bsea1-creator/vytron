@@ -109,6 +109,22 @@ async function getJob() {
 }
 
 let logLines = [];
+// Every non-progress line the downloader prints, so a failure explains itself.
+let rawTail = [];
+
+function remember(line) {
+  const clean = String(line).trim().slice(0, 300);
+  if (!clean) return;
+  rawTail.push(clean);
+  if (rawTail.length > 30) rawTail = rawTail.slice(-30);
+}
+
+/** The most informative lines for a failure: errors, then whatever came last. */
+function failureDetail() {
+  const errors = rawTail.filter((line) => /(^|\s)(ERROR|error:|ExtractorError)/.test(line));
+  const picked = [...errors.slice(-2), ...rawTail.slice(-2)];
+  return [...new Set(picked)].join(' | ').slice(0, 480);
+}
 let lastPatch = 0;
 let pendingPatch = null;
 
@@ -426,13 +442,16 @@ async function main() {
   }
 
   if (result.code !== 0) {
-    const message = result.error || `downloader exited with code ${result.code}`;
+    const detail = failureDetail();
+    const message =
+      result.error ||
+      (detail ? `exit ${result.code}: ${detail}` : `downloader exited with code ${result.code}`);
     log(`failed: ${message}`);
     await patch({
       status: 'error',
       stage: 'failed',
       error: message.slice(0, 500),
-      log_tail: logLines,
+      log_tail: [...new Set([...logLines, ...rawTail.slice(-6)])].slice(-MAX_LOG),
       finished_at: new Date().toISOString(),
     });
     process.exitCode = 1;
@@ -498,9 +517,10 @@ async function runMedia(job, settings, kind) {
   const args = ytdlpArgs(job, outDir, settings);
   log(`yt-dlp ${args.slice(0, 12).join(' ')}…`);
 
-  const result = await runProcess('yt-dlp', args, {
-    cwd: outDir,
-    onLine: (line) => {
+  const run = (bin, binArgs) =>
+    runProcess(bin, binArgs, {
+      cwd: outDir,
+      onLine: (line) => {
       if (line.startsWith('VYTMETA|')) {
         const [, title, duration, uploader, extractor, thumbnail] = line.split('|');
         patch({
@@ -533,11 +553,20 @@ async function runMedia(job, settings, kind) {
         finalFile = line.slice('VYTFILE|'.length);
         return;
       }
+      remember(line);
       if (/^\[(download|Merger|ExtractAudio|Metadata|EmbedThumbnail)/.test(line) || /error/i.test(line)) {
         log(line);
       }
-    },
-  });
+      },
+    });
+
+  let result = await run('yt-dlp', args);
+
+  // `pip install --user` puts the entry point outside PATH on some images.
+  if (result.error && /ENOENT/.test(result.error)) {
+    log('yt-dlp not on PATH — falling back to `python3 -m yt_dlp`');
+    result = await run('python3', ['-m', 'yt_dlp', ...args]);
+  }
 
   if (result.code !== 0) return result;
 
@@ -573,6 +602,7 @@ async function runAria(job, settings, kind) {
         });
         return;
       }
+      remember(line);
       if (/error|failed|warning/i.test(line)) log(line);
     },
   });

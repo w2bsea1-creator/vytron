@@ -36,6 +36,7 @@ type EngineStore = {
   pending: Promise<Engine> | null;
   error: string | null;
   refreshCheckedAt: number;
+  ffmpegRetryAt: number;
 };
 
 const holder = globalThis as typeof globalThis & { __sluiceEngine?: EngineStore };
@@ -44,6 +45,7 @@ const store: EngineStore = (holder.__sluiceEngine ??= {
   pending: null,
   error: null,
   refreshCheckedAt: 0,
+  ffmpegRetryAt: 0,
 });
 
 export type ExecResult = { code: number | null; stdout: string; stderr: string; timedOut: boolean };
@@ -160,23 +162,25 @@ async function fetchTo(url: string, dest: string): Promise<void> {
 async function findFfmpeg(): Promise<{ path: string; flag: boolean; version: string } | null> {
   // Use the package's resolved path so Next can trace the binary into serverless
   // functions instead of leaving a runtime-only path that does not exist there.
-  const vendored =
-    typeof ffmpegStatic === "string"
-      ? ffmpegStatic
-      : path.join(process.cwd(), "node_modules", "ffmpeg-static", "ffmpeg");
+  const explicit = path.join(process.cwd(), "node_modules", "ffmpeg-static", "ffmpeg");
+  const vendored = typeof ffmpegStatic === "string" ? ffmpegStatic : explicit;
   const candidates: Array<{ path: string; flag: boolean }> = [];
   if (process.env.FFMPEG_PATH) candidates.push({ path: process.env.FFMPEG_PATH, flag: true });
-  candidates.push(
-    { path: vendored, flag: true },
-    { path: path.join(process.cwd(), "node_modules", "ffmpeg-static", "ffmpeg"), flag: true },
-    { path: "ffmpeg", flag: false },
-  );
-  for (const candidate of candidates) {
-    if (candidate.flag && !(await exists(candidate.path, fs.constants.X_OK))) continue;
-    const result = await exec(candidate.path, ["-version"], 15_000);
-    const match = /ffmpeg version (\S+)/.exec(result.stdout);
-    if (result.code === 0 && match) {
-      return { ...candidate, version: match[1].replace(/-static$/, "") };
+  // Try the traced path first. On a cold Vercel instance the first exec can
+  // take longer than the old 15-second probe, even though the binary is present.
+  candidates.push({ path: explicit, flag: true });
+  if (vendored !== explicit) candidates.push({ path: vendored, flag: true });
+  candidates.push({ path: "ffmpeg", flag: false });
+  // A cold static binary can need more than 15 seconds to start. Retry once with
+  // a longer bound instead of caching a permanently missing ffmpeg.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    for (const candidate of candidates) {
+      if (candidate.flag && !(await exists(candidate.path, fs.constants.X_OK))) continue;
+      const result = await exec(candidate.path, ["-version"], attempt === 0 ? 30_000 : 60_000);
+      const match = /ffmpeg version (\S+)/.exec(result.stdout);
+      if (result.code === 0 && match) {
+        return { ...candidate, version: match[1].replace(/-static$/, "") };
+      }
     }
   }
   return null;
@@ -304,9 +308,35 @@ function refreshIfStale(engine: Engine): void {
 }
 
 export function getEngine(): Promise<Engine> {
-  if (store.engine) {
-    refreshIfStale(store.engine);
-    return Promise.resolve(store.engine);
+  const current = store.engine;
+  if (current) {
+    refreshIfStale(current);
+    if (!current.ffmpeg && Date.now() >= store.ffmpegRetryAt) {
+      // Do not let one slow cold-start probe permanently disable audio and
+      // merged video on this instance. Retry at most once every 30 seconds.
+      store.ffmpegRetryAt = Date.now() + 30_000;
+      store.pending ??= findFfmpeg().then(
+        (ff) => {
+          const updated: Engine = {
+            ...current,
+            ffmpeg: ff?.path ?? null,
+            ffmpegFlag: ff?.flag ?? false,
+            ffmpegVersion: ff?.version ?? null,
+          };
+          store.engine = updated;
+          store.error = null;
+          store.pending = null;
+          if (ff) store.ffmpegRetryAt = 0;
+          return updated;
+        },
+        (err) => {
+          store.pending = null;
+          store.error = message(err);
+          throw err;
+        },
+      );
+    }
+    return store.pending ?? Promise.resolve(current);
   }
   store.pending ??= resolveEngine().then(
     (engine) => {

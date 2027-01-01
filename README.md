@@ -147,6 +147,83 @@ the Supported-sites page stays empty because the catalogue comes from the engine
 
 ---
 
+## Free hosting: downloads on GitHub Actions + Supabase (no server)
+
+Vercel functions cannot run `aria2c`/`yt-dlp`, and a free VPS is not always an
+option. This mode replaces the engine with **GitHub-hosted runners** — on a public
+repository their use is [free and unlimited](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+(4 CPUs, 16 GB RAM, 14 GB disk, 6 hours per job) — and parks the files in Supabase
+storage. No card, no server, no always-on device.
+
+```
+browser → Vercel (dashboard + api/*) → Supabase (queue)
+                                          │  dispatch / 10-min cron
+                                          ▼
+                              GitHub Actions runner (this workflow)
+                              yt-dlp + aria2c + ffmpeg
+                                          │  progress + finished file
+                                          ▼
+                              Supabase storage → dashboard → you
+```
+
+`VYTRON_MODE` picks the backend: `engine` (proxy to a VPS, the section above),
+`actions` (this one), otherwise it is auto-detected — an engine URL wins, then
+Supabase credentials, otherwise the dashboard runs in "not configured" mode.
+
+### 1. Database
+
+Run `supabase/migrations/0001_vytron.sql` (SQL editor → paste → run). It creates
+`vytron_jobs`, `vytron_files`, `vytron_settings`, locks them down with RLS (no
+policies: service-role only) and adds the private `vytron` storage bucket (1 GB
+per file, matching the free plan).
+
+### 2. Vercel environment variables
+
+| Variable | Value |
+| --- | --- |
+| `VYTRON_MODE` | `actions` |
+| `SUPABASE_URL` | `https://<project-ref>.supabase.co` |
+| `SUPABASE_SERVICE_KEY` | service_role key (server-side only, never `anon`) |
+| `GITHUB_TOKEN` | *optional* fine-grained PAT: repo `vytron`, `Actions: Read & write` |
+| `VYTRON_REPO` | `owner/repo` if you fork (default `w2bsea1-creator/vytron`) |
+
+Redeploy after saving. With `GITHUB_TOKEN` the dashboard starts a run the moment
+you add a link; without it jobs wait for the scheduled workflow (every 10 min).
+
+### 3. Repository secrets (Settings → Secrets and variables → Actions)
+
+| Secret | Value |
+| --- | --- |
+| `SUPABASE_URL` | same URL as above |
+| `SUPABASE_SERVICE_KEY` | same service_role key |
+
+### 4. How a job runs
+
+`.github/workflows/vytron-engine.yml` checks out `scripts/`, installs `aria2` +
+`ffmpeg` + the latest `yt-dlp`, then `scripts/runner.mjs`:
+
+1. reads the job row (`url`, `options`) from Supabase,
+2. runs yt-dlp (media) or aria2c (torrents, direct files) with the same quality,
+   format, turbo and rate-limit options the engine uses,
+3. PATCHes `progress`/`stage` every ~4 s — that is what the dashboard polls,
+4. uploads the finished file into the `vytron` bucket and marks the job complete,
+5. polls its own row and kills the downloader if you cancel.
+
+Links never appear in the public workflow log: the dispatch input is only a job
+id, and the URL is read from the database with the service key.
+
+### Limits worth knowing
+
+| Limit | What it means here |
+| --- | --- |
+| Runner boot ~20–40 s | small delay before bytes start moving |
+| 6 h / job, 14 GB disk | one huge torrent may not fit |
+| Supabase storage 1 GB (free) | download big files and delete them, or upgrade |
+| Pause / resume | not supported — a runner is a single ephemeral process, so **cancel** instead |
+| Scheduled mode | up to 10 minutes of queue latency unless `GITHUB_TOKEN` is set |
+
+---
+
 ## HTTP API
 
 Everything the UI does is a small JSON API — scriptable as-is.

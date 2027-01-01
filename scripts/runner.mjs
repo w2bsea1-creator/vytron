@@ -1,0 +1,538 @@
+#!/usr/bin/env node
+/**
+ * Vytron runner — executes ONE queued job on a GitHub Actions runner.
+ *
+ * Why a runner? Serverless platforms cannot keep native binaries or a long-lived
+ * process, but a public-repository GitHub runner is free, has 4 CPUs / 16 GB RAM,
+ * a 14 GB disk and a 6-hour limit — and it already ships aria2c, ffmpeg and
+ * python. So the download happens here and the finished file is uploaded into
+ * Supabase storage, where the dashboard streams it from.
+ *
+ * Inputs (environment):
+ *   SUPABASE_URL, SUPABASE_SERVICE_KEY, JOB_ID
+ *   VYTRON_BUCKET   default "vytron"
+ *   VYTRON_WORKDIR  default "$RUNNER_TEMP/vytron"
+ */
+import { spawn } from 'node:child_process';
+import { createReadStream } from 'node:fs';
+import { mkdir, readdir, stat } from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+
+const SUPABASE = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+const KEY = (process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+const JOB_ID = (process.env.JOB_ID || '').trim();
+const BUCKET = (process.env.VYTRON_BUCKET || 'vytron').trim();
+const WORK = process.env.VYTRON_WORKDIR || path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'vytron');
+const RUN_URL =
+  process.env.GITHUB_RUN_ID && process.env.GITHUB_REPOSITORY
+    ? `https://github.com/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
+    : null;
+
+const MAX_LOG = 8;
+
+if (!SUPABASE || !KEY || !JOB_ID) {
+  console.error('runner: SUPABASE_URL, SUPABASE_SERVICE_KEY and JOB_ID are required');
+  process.exit(2);
+}
+
+/* --------------------------------------------------------------- supabase */
+
+function authHeaders(extra = {}) {
+  return { apikey: KEY, authorization: `Bearer ${KEY}`, 'content-type': 'application/json', ...extra };
+}
+
+async function rest(pathname, { method = 'GET', body, headers } = {}) {
+  const res = await fetch(`${SUPABASE}/rest/v1/${pathname}`, {
+    method,
+    headers: authHeaders(headers),
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`supabase ${method} ${pathname} -> ${res.status} ${text.slice(0, 300)}`);
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+const COLUMNS =
+  'id,url,kind,status,options,title,extractor,duration,thumbnail,progress,log_tail,file,storage_path';
+
+async function getJob() {
+  const rows = await rest(`vytron_jobs?select=${COLUMNS}&id=eq.${encodeURIComponent(JOB_ID)}&limit=1`);
+  return rows?.[0] || null;
+}
+
+let logLines = [];
+let lastPatch = 0;
+let pendingPatch = null;
+
+async function patch(payload, { force = true } = {}) {
+  const now = Date.now();
+  if (!force && now - lastPatch < 3500) {
+    pendingPatch = payload;
+    return;
+  }
+  lastPatch = now;
+  pendingPatch = null;
+  await rest(`vytron_jobs?id=eq.${encodeURIComponent(JOB_ID)}`, { method: 'PATCH', body: payload });
+}
+
+function log(line) {
+  const clean = String(line).trim();
+  if (!clean) return;
+  console.log(clean);
+  logLines.push(clean.slice(0, 400));
+  if (logLines.length > MAX_LOG) logLines = logLines.slice(-MAX_LOG);
+}
+
+async function progress(patchBody) {
+  await patch({ ...patchBody, log_tail: logLines }, { force: false }).catch((error) =>
+    console.error('progress patch failed:', error.message),
+  );
+}
+
+/* ---------------------------------------------------------------- helpers */
+
+function encodeObjectPath(objectPath) {
+  return String(objectPath)
+    .split('/')
+    .map((part) => encodeURIComponent(part))
+    .join('/');
+}
+
+async function upload(filePath, objectPath) {
+  const res = await fetch(`${SUPABASE}/storage/v1/object/${BUCKET}/${encodeObjectPath(objectPath)}`, {
+    method: 'POST',
+    headers: {
+      apikey: KEY,
+      authorization: `Bearer ${KEY}`,
+      'content-type': 'application/octet-stream',
+      'x-upsert': 'true',
+      'cache-control': 'max-age=3600',
+    },
+    body: createReadStream(filePath),
+    duplex: 'half',
+  });
+  if (!res.ok) throw new Error(`storage upload failed (${res.status}) ${(await res.text()).slice(0, 200)}`);
+}
+
+const SIZE_UNITS = { B: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3, KB: 1000, MB: 1000 ** 2, GB: 1000 ** 3 };
+
+function parseSize(value, unit) {
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return 0;
+  return Math.round(amount * (SIZE_UNITS[unit] || 1));
+}
+
+function slugify(name) {
+  return name
+    .replace(/[^\w.\-+() ]+/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120) || 'download';
+}
+
+async function listFiles(dir) {
+  const out = [];
+  const walk = async (current) => {
+    let entries = [];
+    try {
+      entries = await readdir(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) await walk(full);
+      else if (!/\.(aria2|part|ytdl|tmp)$/i.test(entry.name)) out.push(full);
+    }
+  };
+  await walk(dir);
+  return out;
+}
+
+async function largestFile(dir) {
+  const files = await listFiles(dir);
+  let best = null;
+  for (const file of files) {
+    const info = await stat(file);
+    if (!best || info.size > best.size) best = { path: file, size: info.size, name: path.basename(file) };
+  }
+  return best;
+}
+
+/* ------------------------------------------------------- cancellation poll */
+
+let child = null;
+let cancelRequested = false;
+
+function watchCancellation() {
+  const timer = setInterval(async () => {
+    try {
+      const job = await getJob();
+      if (job && job.status === 'canceled') {
+        cancelRequested = true;
+        log('cancel requested — stopping the download');
+        if (child && !child.killed) child.kill('SIGTERM');
+      }
+    } catch {
+      /* transient network error — try again next tick */
+    }
+  }, 5000);
+  timer.unref?.();
+  return timer;
+}
+
+/* ------------------------------------------------------------------ yt-dlp */
+
+function ytdlpArgs(job, outDir, settings) {
+  const opts = job.options || {};
+  const connections = Math.max(1, Math.min(32, Number(settings.connections) || 16));
+  const args = [
+    '--no-colors',
+    '--newline',
+    '--progress',
+    '--no-simulate',
+    '--no-warnings',
+    '--progress-template',
+    'download:VYTPRG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s',
+    '--print',
+    'before_dl:VYTMETA|%(title)s|%(duration)s|%(uploader)s|%(extractor_key)s|%(thumbnail)s',
+    '--print',
+    'after_move:VYTFILE|%(filepath)s',
+    '--paths',
+    outDir,
+    '--output',
+    '%(title).150B [%(id)s].%(ext)s',
+    '--trim-filenames',
+    '180',
+    '--retries',
+    '5',
+    '--fragment-retries',
+    '10',
+    '--no-mtime',
+    '--ignore-config',
+    opts.playlist ? '--yes-playlist' : '--no-playlist',
+  ];
+
+  if (opts.mode === 'audio') {
+    args.push('-f', 'ba/b', '--extract-audio');
+    if (opts.audioFormat && opts.audioFormat !== 'best') args.push('--audio-format', opts.audioFormat);
+    args.push('--audio-quality', '0');
+  } else {
+    const quality = opts.quality || 'best';
+    if (quality === 'best') args.push('-f', 'bv*+ba/b');
+    else args.push('-f', `bv*[height<=${quality}]+ba/b[height<=${quality}]/bv*+ba/b`);
+
+    if (opts.container === 'mp4') args.push('--merge-output-format', 'mp4', '--remux-video', 'mp4');
+    else if (opts.container === 'mkv' || opts.container === 'webm') args.push('--merge-output-format', opts.container);
+  }
+
+  if (opts.embedThumbnail) args.push('--embed-thumbnail');
+  if (opts.embedMetadata) args.push('--embed-metadata');
+  if (opts.embedSubs) args.push('--write-subs', '--write-auto-subs', '--embed-subs');
+  if (opts.sponsorblock) args.push('--sponsorblock-remove', 'sponsor,selfpromo');
+  if (settings.rateLimit > 0) args.push('--limit-rate', `${settings.rateLimit}K`);
+
+  if (opts.turbo !== false) {
+    args.push('--downloader', 'aria2c');
+    args.push(
+      '--downloader-args',
+      `aria2c:-x${connections} -s${connections} -k1M --min-split-size=1M --file-allocation=none ` +
+        '--allow-overwrite=true --auto-file-renaming=false --summary-interval=0 ' +
+        '--console-log-level=warn --connect-timeout=15 --max-tries=5 --retry-wait=2',
+    );
+    args.push('--concurrent-fragments', '4');
+  }
+
+  args.push('--', job.url);
+  return args;
+}
+
+/* ------------------------------------------------------------------ aria2c */
+
+function aria2Args(job, outDir, settings, kind) {
+  const connections = Math.max(1, Math.min(32, Number(settings.connections) || 16));
+  const args = [
+    '--dir',
+    outDir,
+    `-x${connections}`,
+    `-s${connections}`,
+    '-k1M',
+    '--min-split-size=1M',
+    '--file-allocation=none',
+    '--summary-interval=0',
+    '--console-log-level=warn',
+    '--allow-overwrite=true',
+    '--auto-file-renaming=false',
+    '--connect-timeout=15',
+    '--max-tries=5',
+    '--retry-wait=2',
+  ];
+
+  if (settings.rateLimit > 0) args.push(`--max-download-limit=${settings.rateLimit}K`);
+
+  if (kind === 'torrent') {
+    args.push('--seed-time=0', '--bt-save-metadata=false', '--follow-torrent=mem');
+  } else {
+    const guessed = decodeURIComponent(String(job.url).split('/').pop() || '').split('?')[0];
+    if (guessed && guessed.length < 120) args.push('--out', slugify(guessed));
+  }
+
+  args.push(job.url);
+  return args;
+}
+
+const ARIA_PROGRESS = /\[#\w+\s+([\d.]+)([KMGi]*B?)\/([\d.]+)([KMGi]*B?)\((\d+)%\)(?:.*?DL:([\d.]+)([KMGi]*B?))?/;
+
+function runProcess(bin, args, { onLine, cwd }) {
+  return new Promise((resolve) => {
+    const proc = spawn(bin, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    child = proc;
+
+    const handle = (chunk) => {
+      for (const line of String(chunk).split(/\r?\n|\r/)) {
+        if (line.trim()) onLine(line.trim());
+      }
+    };
+
+    proc.stdout.on('data', handle);
+    proc.stderr.on('data', handle);
+
+    proc.on('error', (error) => resolve({ code: -1, error: error.message }));
+    proc.on('close', (code) => {
+      child = null;
+      resolve({ code, canceled: cancelRequested });
+    });
+  });
+}
+
+/* --------------------------------------------------------------------- main */
+
+async function main() {
+  const job = await getJob();
+  if (!job) throw new Error(`job ${JOB_ID} not found`);
+  if (job.status === 'canceled') {
+    log('job was cancelled before it started');
+    return;
+  }
+
+  logLines = Array.isArray(job.log_tail) ? job.log_tail.slice(-MAX_LOG) : [];
+  await patch(
+    {
+      status: 'downloading',
+      stage: 'starting runner',
+      started_at: new Date().toISOString(),
+      error: null,
+      runner: RUN_URL,
+      progress: { percent: 0 },
+    },
+    { force: true },
+  );
+
+  const settings = await loadSettings();
+  await mkdir(WORK, { recursive: true });
+
+  const kind = job.kind === 'auto' || !job.kind ? guessKind(job.url) : job.kind;
+  const watcher = watchCancellation();
+
+  let result;
+  try {
+    result = kind === 'media' ? await runMedia(job, settings, kind) : await runAria(job, settings, kind);
+  } finally {
+    clearInterval(watcher);
+  }
+
+  if (cancelRequested) {
+    log('stopped: cancelled');
+    await patch({ status: 'canceled', stage: 'canceled', finished_at: new Date().toISOString(), log_tail: logLines });
+    return;
+  }
+
+  if (result.code !== 0) {
+    const message = result.error || `downloader exited with code ${result.code}`;
+    log(`failed: ${message}`);
+    await patch({
+      status: 'error',
+      stage: 'failed',
+      error: message.slice(0, 500),
+      log_tail: logLines,
+      finished_at: new Date().toISOString(),
+    });
+    process.exitCode = 1;
+    return;
+  }
+
+  const file = result.file || (await largestFile(WORK));
+  if (!file) throw new Error('the downloader finished but produced no file');
+
+  await patch({ stage: 'uploading to storage', progress: { percent: 99 }, log_tail: logLines }, { force: true });
+
+  const objectPath = `${job.id}/${slugify(file.name)}`;
+  await upload(file.path, objectPath);
+
+  await rest('vytron_files?on_conflict=path', {
+    method: 'POST',
+    headers: { prefer: 'resolution=merge-duplicates,return=minimal' },
+    body: [{ job_id: job.id, name: file.name, path: objectPath, size: file.size, modified: new Date().toISOString() }],
+  });
+
+  log(`uploaded ${file.name} (${file.size} bytes)`);
+  await patch(
+    {
+      status: 'complete',
+      stage: 'complete',
+      file: { name: file.name, size: file.size, path: objectPath },
+      storage_path: objectPath,
+      progress: { percent: 100, downloaded: file.size, total: file.size },
+      log_tail: logLines,
+      finished_at: new Date().toISOString(),
+    },
+    { force: true },
+  );
+
+  console.log('runner: done');
+}
+
+async function loadSettings() {
+  try {
+    const rows = await rest('vytron_settings?select=*&id=eq.1&limit=1');
+    const row = rows?.[0] || {};
+    return {
+      concurrency: Number(row.concurrency) || 2,
+      connections: Number(row.connections) || 16,
+      rateLimit: Number(row.rate_limit) || 0,
+    };
+  } catch {
+    return { concurrency: 2, connections: 16, rateLimit: 0 };
+  }
+}
+
+function guessKind(url = '') {
+  const lower = String(url).toLowerCase();
+  if (lower.startsWith('magnet:') || lower.includes('.torrent')) return 'torrent';
+  return 'media';
+}
+
+async function runMedia(job, settings, kind) {
+  const outDir = path.join(WORK, 'media');
+  await mkdir(outDir, { recursive: true });
+
+  let finalFile = null;
+  const args = ytdlpArgs(job, outDir, settings);
+  log(`yt-dlp ${args.slice(0, 12).join(' ')}…`);
+
+  const result = await runProcess('yt-dlp', args, {
+    cwd: outDir,
+    onLine: (line) => {
+      if (line.startsWith('VYTMETA|')) {
+        const [, title, duration, uploader, extractor, thumbnail] = line.split('|');
+        patch({
+          title: title || null,
+          duration: Number(duration) || null,
+          extractor: extractor || null,
+          thumbnail: thumbnail || null,
+          stage: 'downloading',
+        }).catch(() => {});
+        return;
+      }
+      if (line.startsWith('VYTPRG|')) {
+        const [, downloaded, total, totalEstimate, speed, eta] = line.split('|');
+        const size = Number(total) || Number(totalEstimate) || 0;
+        const done = Number(downloaded) || 0;
+        progress({
+          status: 'downloading',
+          stage: 'downloading',
+          progress: {
+            percent: size ? Math.min(99, (done / size) * 100) : 0,
+            downloaded: done,
+            total: size,
+            speed: Number(speed) || 0,
+            eta: Number(eta) || 0,
+          },
+        });
+        return;
+      }
+      if (line.startsWith('VYTFILE|')) {
+        finalFile = line.slice('VYTFILE|'.length);
+        return;
+      }
+      if (/^\[(download|Merger|ExtractAudio|Metadata|EmbedThumbnail)/.test(line) || /error/i.test(line)) {
+        log(line);
+      }
+    },
+  });
+
+  if (result.code !== 0) return result;
+
+  const file = finalFile ? await describe(finalFile) : await largestFile(outDir);
+  return { ...result, file };
+}
+
+async function runAria(job, settings, kind) {
+  const outDir = path.join(WORK, 'aria');
+  await mkdir(outDir, { recursive: true });
+
+  const args = aria2Args(job, outDir, settings, kind);
+  log(`aria2c ${args.join(' ').slice(0, 200)}`);
+  await patch({ stage: kind === 'torrent' ? 'connecting to peers' : 'downloading', log_tail: logLines }, { force: true });
+
+  let lastPercent = 0;
+  const result = await runProcess('aria2c', args, {
+    cwd: outDir,
+    onLine: (line) => {
+      const match = ARIA_PROGRESS.exec(line);
+      if (match) {
+        const [, doneValue, doneUnit, totalValue, totalUnit, percent, speedValue, speedUnit] = match;
+        lastPercent = Number(percent) || lastPercent;
+        progress({
+          status: 'downloading',
+          stage: kind === 'torrent' ? 'downloading torrent' : 'downloading',
+          progress: {
+            percent: Number(percent) || 0,
+            downloaded: parseSize(doneValue, doneUnit),
+            total: parseSize(totalValue, totalUnit),
+            speed: parseSize(speedValue, speedUnit),
+          },
+        });
+        return;
+      }
+      if (/error|failed|warning/i.test(line)) log(line);
+    },
+  });
+
+  if (result.code !== 0) {
+    const hint =
+      kind === 'torrent'
+        ? 'Torrent failed — the runner has no inbound ports, so magnet links need public peers/DHT.'
+        : null;
+    return { ...result, error: hint };
+  }
+
+  const file = await largestFile(outDir);
+  return { ...result, file };
+}
+
+async function describe(filePath) {
+  const info = await stat(filePath);
+  return { path: filePath, size: info.size, name: path.basename(filePath) };
+}
+
+main().catch(async (error) => {
+  console.error('runner failed:', error);
+  await patch(
+    {
+      status: 'error',
+      stage: 'failed',
+      error: String(error.message || error).slice(0, 500),
+      log_tail: [...logLines, String(error.message || error).slice(0, 300)].slice(-MAX_LOG),
+      finished_at: new Date().toISOString(),
+    },
+    { force: true },
+  ).catch(() => {});
+  process.exitCode = 1;
+});

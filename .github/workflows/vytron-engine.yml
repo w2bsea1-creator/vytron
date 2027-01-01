@@ -1,0 +1,80 @@
+name: vytron-engine
+
+# Vytron's download engine. One job per run:
+#   workflow_dispatch -> instant, used by the dashboard when GITHUB_TOKEN is set
+#   schedule          -> fallback that drains the queue every 10 minutes
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Vytron job id (uuid)
+        required: true
+        type: string
+  schedule:
+    - cron: '*/10 * * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vytron-${{ github.event.inputs.job_id || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  download:
+    name: Download
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - name: Check out the runner scripts
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts
+
+      - name: Resolve the job
+        id: claim
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          DISPATCHED_JOB: ${{ github.event.inputs.job_id }}
+        run: |
+          set -euo pipefail
+          if [ -n "${DISPATCHED_JOB:-}" ]; then
+            JOB_ID="$DISPATCHED_JOB"
+          else
+            JOB_ID="$(node scripts/claim.mjs | tail -n 1)"
+            # The cron path prints a sentence when it claims nothing.
+            if ! printf '%s' "$JOB_ID" | grep -Eq '^[0-9a-f-]{36}$'; then
+              echo "job_id=" >> "$GITHUB_OUTPUT"
+              echo "Nothing queued."
+              exit 0
+            fi
+          fi
+          echo "job_id=$JOB_ID" >> "$GITHUB_OUTPUT"
+          echo "Claimed job $JOB_ID"
+
+      - name: Install engines
+        if: steps.claim.outputs.job_id != ''
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq aria2 ffmpeg
+          python3 -m pip install --quiet --upgrade --break-system-packages yt-dlp
+          aria2c --version | head -n 1
+          yt-dlp --version
+          ffmpeg -version | head -n 1
+
+      - name: Download and upload
+        if: steps.claim.outputs.job_id != ''
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          JOB_ID: ${{ steps.claim.outputs.job_id }}
+          VYTRON_BUCKET: vytron
+        run: node scripts/runner.mjs
+
+      - name: Summary
+        if: always() && steps.claim.outputs.job_id != ''
+        run: |
+          echo "Vytron job: ${{ steps.claim.outputs.job_id }}"
+          echo "Job status: ${{ job.status }}"

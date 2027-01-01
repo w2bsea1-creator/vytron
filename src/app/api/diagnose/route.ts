@@ -15,11 +15,15 @@ const VARIANTS = {
   default: { clientArgs: null, network: [] },
   embedded: { clientArgs: "youtube:player_client=web_embedded", network: [] },
   "embedded-skip-webpage": {
-    clientArgs: "youtube:player_client=web_embedded,player_skip=webpage",
+    clientArgs: "youtube:player_client=web_embedded;player_skip=webpage",
     network: [],
   },
   "embedded-skip-all": {
-    clientArgs: "youtube:player_client=web_embedded,player_skip=webpage,configs,js",
+    clientArgs: "youtube:player_client=web_embedded;player_skip=webpage,configs,js",
+    network: [],
+  },
+  "embedded-skip-configs": {
+    clientArgs: "youtube:player_client=web_embedded;player_skip=configs,js,initial_data",
     network: [],
   },
   "embedded-ipv4": { clientArgs: "youtube:player_client=web_embedded", network: ["--force-ipv4"] },

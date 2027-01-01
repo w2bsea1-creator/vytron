@@ -481,6 +481,22 @@ class JobManager {
     return { path: resolved, name: row.fileName, size: stat.size };
   }
 
+  /** Keep a request-scoped invocation alive until this transfer settles. */
+  async waitForSettled(id: string): Promise<void> {
+    const live = this.live.get(id);
+    if (!live || !isActiveStatus(live.status)) return;
+    await new Promise<void>((resolve) => {
+      let unsubscribe = () => {};
+      const check = (job: JobDTO) => {
+        if (isActiveStatus(job.status)) return;
+        unsubscribe();
+        resolve();
+      };
+      unsubscribe = this.subscribe(id, check);
+      check(this.dto(live));
+    });
+  }
+
   subscribe(id: string, fn: (job: JobDTO) => void): () => void {
     let set = this.subs.get(id);
     if (!set) {

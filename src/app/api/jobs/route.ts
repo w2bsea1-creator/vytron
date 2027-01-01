@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { storedAnalysis } from "@/lib/analyze";
 import { fail, failFrom, ok, ownerHash, readJson } from "@/lib/http";
 import { jobManager, type JobSpec } from "@/lib/queue";
@@ -5,6 +6,9 @@ import { take } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// Background transfers share this invocation's bounded lifetime. The response
+// still returns as soon as the job is queued; after() keeps that invocation alive.
+export const maxDuration = 300;
 
 /** This browser's transfers, newest first. */
 export async function GET(req: Request) {
@@ -93,6 +97,7 @@ export async function POST(req: Request) {
     }
 
     const job = await manager.create(spec);
+    after(() => manager.waitForSettled(job.id));
     return ok({ job }, 201);
   } catch (err) {
     return failFrom(err);

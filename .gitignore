@@ -1,0 +1,14 @@
+# Dependencies
+node_modules/
+
+# Tool binaries fetched by scripts/install-tools.sh
+bin/
+
+# Runtime state, caches and downloads
+data/
+downloads/
+*.log
+
+# OS noise
+.DS_Store
+Thumbs.db

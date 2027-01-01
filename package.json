@@ -1,0 +1,25 @@
+{
+  "name": "vytron",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Vytron — a universal download manager powered by aria2c + yt-dlp (1750+ sites, torrents, direct links).",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "bootstrap": "bash scripts/install-tools.sh",
+    "doctor": "node scripts/doctor.js"
+  },
+  "keywords": [
+    "aria2",
+    "yt-dlp",
+    "downloader",
+    "torrent",
+    "youtube-dl"
+  ],
+  "license": "MIT"
+}

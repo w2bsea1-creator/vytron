@@ -1,4 +1,5 @@
 import { db } from "@/db";
+import { ensureSchema } from "@/db/ensure";
 import { sql } from "drizzle-orm";
 
 export const runtime = "nodejs";
@@ -25,7 +26,11 @@ function debugError(err: unknown): Record<string, unknown> {
 
 export async function GET(req: Request) {
   try {
-    await db.execute(sql`select 1`);
+    // A bare `select 1` proves only that the socket connected. Check the schema
+    // and both tables too, so a broken cache or queue cannot look healthy.
+    await ensureSchema();
+    await db.execute(sql`select 1 from "videos" limit 1`);
+    await db.execute(sql`select 1 from "jobs" limit 1`);
     return Response.json({ ok: true });
   } catch (err) {
     if (new URL(req.url).searchParams.get("debug") === "1") {

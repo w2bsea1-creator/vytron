@@ -86,6 +86,7 @@ npm run doctor      # checks binaries, prints versions + extractor count
 | `PORT` | `3000` | HTTP port (binds `0.0.0.0`) |
 | `VYTRON_DOWNLOAD_DIR` | `./downloads` | Where finished files land |
 | `VYTRON_NO_INSTALL` | unset | Set to `1` to disable auto-install at boot |
+| `VYTRON_TOKEN` | unset | Shared secret for remote dashboards; clients send `x-vytron-token` or `?token=` |
 
 ---
 
@@ -103,9 +104,46 @@ or `docker compose up -d`.
 
 > **Hosting note:** Vytron needs a long-running process plus native `aria2c`/`ffmpeg`
 > binaries and a writable disk. Serverless platforms (Vercel, Netlify Functions,
-> Cloudflare Workers) cannot run it — deploy to a VPS, a Docker host (Render,
-> Railway, Fly.io, Coolify) or run it locally. The connected Supabase/Vercel apps
-> can't host the download engine.
+> Cloudflare Workers) cannot run the engine itself — but they **can** host the
+> dashboard, which then talks to an engine running anywhere. See below.
+
+---
+
+## Deploy the dashboard on Vercel (engine stays on your VPS)
+
+The repo ships a Vercel target: `public/` is served statically and `api/*` are
+serverless functions that proxy every call to a real engine.
+
+1. Deploy the engine somewhere that has a disk and can run processes:
+
+   ```bash
+   docker run -d --name vytron -p 3000:3000 \
+     -v /srv/vytron/downloads:/app/downloads \
+     -v /srv/vytron/data:/app/data \
+     -e VYTRON_TOKEN=super-secret-token \
+     <your-image>
+   ```
+
+   Put it behind HTTPS (Caddy/Cloudflare tunnel) — e.g. `https://dl.example.com`.
+
+2. Import this repo into Vercel (framework preset **Other**, no build command,
+   output directory `public`) and set two environment variables:
+
+   | Variable | Value |
+   | --- | --- |
+   | `VYTRON_ENGINE_URL` | `https://dl.example.com` (no trailing slash) |
+   | `VYTRON_ENGINE_TOKEN` | same secret you gave the engine (optional) |
+
+3. Redeploy. The dashboard now drives your engine from anywhere; file downloads
+   are redirected straight to the engine so Range requests and big files work.
+
+Without `VYTRON_ENGINE_URL` the deployment still works as a **live dashboard
+demo** — it shows a banner explaining that an engine needs to be connected, and
+the Supported-sites page stays empty because the catalogue comes from the engine.
+
+> Serverless limitations baked in: `/api/events` returns `204`, `/api/status`
+> reports `realtime: false`, and the UI falls back to polling every 2 seconds.
+> Long-running jobs are fine — they run on the engine, not in the lambda.
 
 ---
 

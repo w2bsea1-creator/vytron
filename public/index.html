@@ -54,6 +54,19 @@
   </aside>
 
   <main class="main">
+    <div class="setup-banner" id="setup-banner" hidden>
+      <div class="setup-icon">⚡</div>
+      <div class="setup-text">
+        <h3>Engine not connected</h3>
+        <p>
+          This page is the hosted dashboard. Downloads run on your own Vytron engine — start it with
+          <code>docker run -p 3000:3000 &lt;your-image&gt;</code> or <code>npm start</code> on a VPS, then set
+          <code>VYTRON_ENGINE_URL</code> in this project's environment variables and redeploy.
+        </p>
+      </div>
+      <a class="ghost small" href="https://github.com/w2bsea1-creator/vytron#docker" target="_blank" rel="noopener">Setup guide</a>
+    </div>
+
     <!-- ================================ DOWNLOADS ============================ -->
     <section class="view active" id="view-downloads">
       <header class="page-head">

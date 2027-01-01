@@ -32,6 +32,9 @@ const PUBLIC_DIR = path.join(ROOT, 'public');
 const DATA_DIR = path.join(ROOT, 'data');
 const DOWNLOAD_DIR = process.env.VYTRON_DOWNLOAD_DIR || path.join(ROOT, 'downloads');
 const PORT = Number(process.env.PORT || 3000);
+// Set VYTRON_TOKEN to expose this engine to a remote dashboard (e.g. the Vercel
+// deployment). Clients must send `x-vytron-token` or `?token=`.
+const ACCESS_TOKEN = (process.env.VYTRON_TOKEN || '').trim();
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -329,6 +332,14 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
+    // ------------------------------------------------------------- engine auth
+    if (ACCESS_TOKEN && pathname.startsWith('/api/')) {
+      const provided = req.headers['x-vytron-token'] || url.searchParams.get('token');
+      if (provided !== ACCESS_TOKEN) {
+        return sendJson(res, 401, { error: 'unauthorized', message: 'Missing or wrong engine token' });
+      }
+    }
+
     /* ---------------------------------------------------------------- events */
     if (pathname === '/api/events') {
       res.writeHead(200, {
@@ -492,8 +503,9 @@ const server = http.createServer(async (req, res) => {
 
     return sendJson(res, 404, { error: 'Unknown endpoint' });
   } catch (error) {
-    log('error  ', error.stack || error.message);
-    if (!res.headersSent) sendJson(res, 500, { error: error.message });
+    const notFound = /not found|Unknown endpoint/i.test(error.message || '');
+    if (!notFound) log('error  ', error.stack || error.message);
+    if (!res.headersSent) sendJson(res, notFound ? 404 : 500, { error: error.message });
     else res.end();
   }
 });

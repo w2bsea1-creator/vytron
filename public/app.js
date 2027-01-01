@@ -10,6 +10,9 @@ const state = {
   jobNodes: new Map(),
   settings: { concurrency: 2, connections: 16, rateLimit: 0 },
   status: null,
+  realtime: true,
+  configured: true,
+  pollTimer: null,
   sites: { count: 0, families: [], query: '', items: [] },
   files: [],
   filesQuery: '',
@@ -91,11 +94,34 @@ $('#nav').addEventListener('click', (event) => {
 
 /* ------------------------------------------------------------------ status */
 
+function updateSetupBanner(status) {
+  const banner = $('#setup-banner');
+  if (!banner) return;
+  banner.hidden = status.configured !== false;
+}
+
+function ensurePolling() {
+  if (state.realtime || state.pollTimer) return;
+  state.pollTimer = setInterval(async () => {
+    try {
+      const data = await api('/api/jobs');
+      applyJobs(data.jobs || []);
+      if (data.settings) state.settings = data.settings;
+    } catch {
+      /* engine offline — the banner already explains it */
+    }
+  }, 2000);
+}
+
 async function loadStatus() {
   try {
     const status = await api('/api/status');
     state.status = status;
     state.settings = status.settings || state.settings;
+    state.configured = status.configured !== false;
+    state.realtime = status.realtime !== false;
+    updateSetupBanner(status);
+    if (!state.realtime) ensurePolling();
 
     const engines = [
       ['aria2c', status.tools.aria2c?.version],
@@ -109,7 +135,12 @@ async function loadStatus() {
       if (label) label.textContent = version ? String(version).slice(0, 18) : 'missing';
     }
 
-    $('#foot-sites').textContent = `${status.sites.count.toLocaleString()} sites`;
+    if (status.configured === false) {
+      $('#jobs-empty').innerHTML =
+        '<div class="empty-icon">⚡</div><p><b>Waiting for an engine</b></p>' +
+        '<span>Set <code>VYTRON_ENGINE_URL</code> to your Vytron engine URL and redeploy this project.</span>';
+    }
+    $('#foot-sites').textContent = `${(status.sites?.count || 0).toLocaleString()} sites`;
     $('#foot-engine').textContent = `aria2 ${status.tools.aria2c?.version || '—'}`;
     $('#nav-sites').textContent = status.sites.count.toLocaleString();
     $('#files-dir').textContent = status.downloads.dir;
@@ -423,7 +454,10 @@ function connectEvents() {
   };
   source.onerror = () => {
     source.close();
-    setTimeout(connectEvents, 2500);
+    setTimeout(() => {
+      if (state.realtime) connectEvents();
+      else ensurePolling();
+    }, 2500);
   };
 }
 
@@ -664,7 +698,8 @@ document.addEventListener('keydown', (event) => {
   } catch {
     /* ignore */
   }
-  connectEvents();
+  if (state.realtime) connectEvents();
+  else ensurePolling();
   loadFiles();
   setInterval(loadFiles, 20_000);
   setInterval(loadStatus, 60_000);

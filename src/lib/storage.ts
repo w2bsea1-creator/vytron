@@ -37,16 +37,16 @@ export function storageKey(id: string, extension: string): string {
   return `${id}/media.${extension.toLowerCase()}`;
 }
 
-function objectPath(key: string, authenticated = false): string {
+function objectPath(key: string, authenticated = false, sign = false): string {
   if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(key) || key.includes("..")) {
     throw new Error("Invalid storage object key");
   }
   const encoded = key.split("/").map(encodeURIComponent).join("/");
-  const auth = authenticated ? "authenticated/" : "";
-  return `/storage/v1/object/${auth}${BUCKET}/${encoded}`;
+  const mode = sign ? "sign/" : authenticated ? "authenticated/" : "";
+  return `/storage/v1/object/${mode}${BUCKET}/${encoded}`;
 }
 
-function authHeaders(key: string): Record<string, string> {
+function authHeaders(): Record<string, string> {
   const auth = credentials();
   if (!auth) throw new Error("Supabase storage is not configured");
   return { Authorization: `Bearer ${auth.key}`, apikey: auth.key };
@@ -72,7 +72,7 @@ export async function uploadFile(key: string, file: string): Promise<void> {
   if (!stat.isFile() || stat.size <= 0) throw new Error("The completed file is empty");
   const url = storageUrl(key);
   const headers = {
-    ...authHeaders(key),
+    ...authHeaders(),
     "Content-Type": contentType(file),
     "Content-Length": String(stat.size),
     "x-upsert": "true",
@@ -112,7 +112,7 @@ export async function uploadFile(key: string, file: string): Promise<void> {
 
 /** Delete an object during cancellation, expiry, or cleanup. Missing is fine. */
 export async function deleteFile(key: string): Promise<void> {
-  const res = await fetch(storageUrl(key), { method: "DELETE", headers: authHeaders(key) });
+  const res = await fetch(storageUrl(key), { method: "DELETE", headers: authHeaders() });
   if (res.ok || res.status === 404) {
     await res.body?.cancel();
     return;
@@ -120,12 +120,23 @@ export async function deleteFile(key: string): Promise<void> {
   throw new Error(`Storage delete returned HTTP ${res.status}: ${await errorText(res)}`);
 }
 
-/**
- * Open a private object with the caller's Range header intact. The response body
- * is streamed; it is not buffered in the Vercel function's memory.
- */
-export async function openFile(key: string, range: string | null): Promise<Response> {
-  const headers = authHeaders(key);
-  if (range) headers.Range = range;
-  return fetch(storageUrl(key, true), { headers, cache: "no-store" });
+/** Create a short-lived URL for the private object without exposing the service key. */
+export async function createSignedUrl(key: string, expiresIn = 3600): Promise<string> {
+  const auth = credentials();
+  if (!auth) throw new Error("Supabase storage is not configured");
+  const res = await fetch(`${auth.url}${objectPath(key, false, true)}`, {
+    method: "POST",
+    headers: { ...authHeaders(), "Content-Type": "application/json" },
+    body: JSON.stringify({ expiresIn }),
+  });
+  const text = await res.text();
+  let data: { signedURL?: string; signedUrl?: string } = {};
+  try {
+    data = JSON.parse(text) as { signedURL?: string; signedUrl?: string };
+  } catch {
+    // The status check below gives a useful error without logging the response.
+  }
+  const signed = data.signedURL ?? data.signedUrl;
+  if (!res.ok || !signed) throw new Error(`Storage signing returned HTTP ${res.status}`);
+  return new URL(signed, `${auth.url}/`).toString();
 }

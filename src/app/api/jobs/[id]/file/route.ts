@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { Readable } from "node:stream";
 import { fail } from "@/lib/http";
 import { jobManager } from "@/lib/queue";
-import { contentType, openFile } from "@/lib/storage";
+import { contentType, createSignedUrl } from "@/lib/storage";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -32,40 +32,20 @@ export async function GET(req: Request, ctx: Ctx) {
 
   if (file.key) {
     try {
-      const upstream = await openFile(file.key, req.headers.get("range"));
-      const headers = new Headers({
-        "Content-Type": contentType(file.name),
-        "Content-Disposition": disposition(file.name),
-        "Accept-Ranges": "bytes",
-        "Cache-Control": "private, no-store, no-transform",
-        "X-Content-Type-Options": "nosniff",
+      // Next 16.4.6 removes Content-Length from route-handler streams. Let the
+      // browser fetch the private object directly instead; Storage then owns the
+      // byte count, Range responses, and download headers. The service key stays
+      // on the server and the signed URL expires with the file's retention window.
+      const signed = await createSignedUrl(file.key);
+      const location = `${signed}${signed.includes("?") ? "&" : "?"}download=${encodeURIComponent(file.name)}`;
+      return new Response(null, {
+        status: 307,
+        headers: {
+          Location: location,
+          "Cache-Control": "private, no-store",
+          "X-Content-Type-Options": "nosniff",
+        },
       });
-      for (const name of ["content-type", "content-length", "content-range", "accept-ranges"]) {
-        const value = upstream.headers.get(name);
-        if (value) headers.set(name, value);
-      }
-      // Supabase may use chunked responses. Keep the byte count explicit for
-      // browsers and download managers instead of relying on that header.
-      if (upstream.status === 200) {
-        headers.set("Content-Length", String(file.size));
-      } else if (upstream.status === 206) {
-        const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(upstream.headers.get("content-range") ?? "");
-        if (match) headers.set("Content-Length", String(Number(match[2]) - Number(match[1]) + 1));
-      }
-      if (upstream.status === 416) {
-        return new Response(upstream.body, { status: 416, headers });
-      }
-      if (!upstream.ok) {
-        await upstream.body?.cancel();
-        return fail(
-          upstream.status === 404 ? 404 : 502,
-          upstream.status === 404 ? "gone" : "storage_unavailable",
-          upstream.status === 404
-            ? "That file is no longer on the server. Start the transfer again."
-            : "The file store is temporarily unavailable. Try again.",
-        );
-      }
-      return new Response(upstream.body, { status: upstream.status, headers });
     } catch (err) {
       console.error("[sluice] storage download failed", err);
       return fail(503, "storage_unavailable", "The file store is temporarily unavailable. Try again.");

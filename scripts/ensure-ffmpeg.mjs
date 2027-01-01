@@ -1,6 +1,9 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
+
+const require = createRequire(import.meta.url);
 
 const packageDir = path.join(process.cwd(), "node_modules", "ffmpeg-static");
 const binary = path.join(packageDir, "ffmpeg");
@@ -19,6 +22,21 @@ function usableBinary() {
 }
 
 if (usableBinary()) process.exit(0);
+
+// Lifecycle scripts may be skipped or their download may fail. The installer
+// package ships the platform binary in its npm tarball, so no network fetch is
+// needed to repair a missing or broken ffmpeg-static binary.
+try {
+  const registryBinary = require("@ffmpeg-installer/ffmpeg").path;
+  fs.copyFileSync(registryBinary, binary);
+  fs.chmodSync(binary, 0o755);
+  if (usableBinary()) {
+    console.log("Using the npm-packaged ffmpeg fallback.");
+    process.exit(0);
+  }
+} catch {
+  // The ffmpeg-static installer below remains the final recovery path.
+}
 
 // Local development can use a system ffmpeg or FFMPEG_PATH instead. A Vercel
 // deployment must not ship a missing or broken binary in its function trace.

@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@ffmpeg-installer/ffmpeg": "1.1.0",
     "@fontsource-variable/archivo": "^6.0.2",
     "@fontsource-variable/jetbrains-mono": "^6.0.2",
     "dotenv": "17.3.1",

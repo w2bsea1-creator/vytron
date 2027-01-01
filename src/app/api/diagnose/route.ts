@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { analyze, toPublic } from "@/lib/analyze";
 import { config } from "@/lib/config";
 import { baseArgs, exec, getEngine } from "@/lib/engine";
 import { canonicalUrl } from "@/lib/youtube-url";
@@ -13,6 +14,14 @@ const VIDEO_ID = "1mJL4xrkGvI";
 const VARIANTS = {
   default: { clientArgs: null, network: [] },
   embedded: { clientArgs: "youtube:player_client=web_embedded", network: [] },
+  "embedded-skip-webpage": {
+    clientArgs: "youtube:player_client=web_embedded,player_skip=webpage",
+    network: [],
+  },
+  "embedded-skip-all": {
+    clientArgs: "youtube:player_client=web_embedded,player_skip=webpage,configs,js",
+    network: [],
+  },
   "embedded-ipv4": { clientArgs: "youtube:player_client=web_embedded", network: ["--force-ipv4"] },
   "embedded-ipv6": { clientArgs: "youtube:player_client=web_embedded", network: ["--force-ipv6"] },
   all: { clientArgs: "youtube:player_client=all", network: [] },
@@ -43,6 +52,21 @@ export async function GET(req: Request) {
   if (!/^[A-Za-z0-9_-]{11}$/.test(requestedId)) {
     return Response.json({ error: "invalid video id" }, { status: 400 });
   }
+  if (url.searchParams.get("action") === "analyze") {
+    try {
+      const analysis = await analyze(requestedId, { fresh: true });
+      return Response.json({ analysis: toPublic(analysis) });
+    } catch (err) {
+      const value = err as { code?: unknown; status?: unknown; message?: unknown };
+      return Response.json(
+        {
+          error: typeof value.message === "string" ? value.message : String(err),
+          code: typeof value.code === "string" ? value.code : "internal",
+        },
+        { status: typeof value.status === "number" ? value.status : 500 },
+      );
+    }
+  }
   const variant = VARIANTS[requested as keyof typeof VARIANTS] ?? VARIANTS.embedded;
   const engine = await getEngine();
   const ffmpegPath = path.join(process.cwd(), "node_modules", "ffmpeg-static", "ffmpeg");
@@ -53,6 +77,7 @@ export async function GET(req: Request) {
       ...engine.pre,
       ...baseArgs(engine, variant.clientArgs),
       ...variant.network,
+      ...(url.searchParams.get("verbose") === "1" ? ["--verbose"] : []),
       "--dump-single-json",
       canonicalUrl(requestedId),
     ],

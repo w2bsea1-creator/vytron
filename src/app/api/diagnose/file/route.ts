@@ -59,6 +59,34 @@ async function inspect(target: string, range?: string) {
   };
 }
 
+async function headersOnly(target: string) {
+  const chain: Array<{ status: number; path: string }> = [];
+  let url = target;
+  for (let hop = 0; hop < 5; hop++) {
+    const response = await fetch(url, { cache: "no-store", redirect: "manual" });
+    const parsed = new URL(url);
+    chain.push({ status: response.status, path: parsed.pathname });
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get("location");
+      if (!location) break;
+      url = new URL(location, url).toString();
+      await response.body?.cancel();
+      continue;
+    }
+    const result = {
+      chain,
+      status: response.status,
+      contentType: response.headers.get("content-type"),
+      contentLength: response.headers.get("content-length"),
+      contentRange: response.headers.get("content-range"),
+      acceptRanges: response.headers.get("accept-ranges"),
+    };
+    await response.body?.cancel();
+    return result;
+  }
+  throw new Error("Redirect chain did not produce a response");
+}
+
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const id = url.searchParams.get("id") ?? "";
@@ -81,6 +109,9 @@ export async function GET(req: Request) {
     }
     if (url.searchParams.get("mode") === "range") {
       return Response.json({ target, range: await inspect(target, "bytes=0-1023") });
+    }
+    if (url.searchParams.get("mode") === "fullmeta") {
+      return Response.json({ target, full: await headersOnly(target) });
     }
     if (url.searchParams.get("mode") === "full") {
       return Response.json({ target, full: await inspect(target) });
